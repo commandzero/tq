@@ -761,6 +761,41 @@ fn proxy_on_error_unbuffered_output_failure_tears_down_the_proxy_handoff() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("output-bytes"));
 }
 
+#[cfg(unix)]
+#[test]
+fn unbuffered_output_failure_skips_unrequested_input_files() {
+    let directory = tempdir().unwrap();
+    let pipe = directory.path().join("waiting.json");
+    let valid = directory.path().join("valid.json");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(&valid, b"1\n123\n").unwrap();
+    let pipe = pipe.to_str().unwrap();
+    for arguments in [
+        &["1, 123, inputs", pipe][..],
+        &["inputs", valid.to_str().unwrap(), pipe][..],
+    ] {
+        let mut args = vec![
+            "-n",
+            "--unbuffered",
+            "-ijson",
+            "-ojsonl",
+            "--max-output-bytes",
+            "2",
+        ];
+        args.extend_from_slice(arguments);
+        let output = tq_bounded(&args, b"");
+        assert_eq!(output.code, 5);
+        assert_eq!(output.stdout, b"1\n");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("output-bytes"));
+    }
+}
+
 #[test]
 fn json_whitespace_streams_work_with_strict_and_automatic_detection() {
     let input = b"{\"a\":1} \n\t {\"a\":2}\n";
@@ -870,6 +905,136 @@ fn strict_json_stream_errors_after_preserving_prior_output() {
 }
 
 #[test]
+fn streaming_reports_count_completed_input_documents() {
+    let directory = tempdir().unwrap();
+    for (index, (plan, extra_args, input, documents)) in [
+        (
+            "events",
+            &["--stream", "-ijson", "."][..],
+            &b"[1,2]\n{}\n3\n"[..],
+            3,
+        ),
+        ("events", &["--stream", "-ijson", "."][..], &b" \n"[..], 0),
+        (
+            "events",
+            &["--stream", "-ijsonl", "."][..],
+            &b"[1,2]\n{}\n"[..],
+            2,
+        ),
+        (
+            "events",
+            &["--stream", "--seq", "."][..],
+            &b"\x1e[1,2]\n\x1e{\n\x1e{}\n"[..],
+            2,
+        ),
+        (
+            "events",
+            &["--stream", "-itoon", "."][..],
+            &b"a: 1\n"[..],
+            1,
+        ),
+        (
+            "events",
+            &["--stream", "--non-strict", "--toon-sequence-input", "."][..],
+            &b"\x1ea: 1\n\x1ea: 2\n"[..],
+            2,
+        ),
+        (
+            "subtree",
+            &["-ijson", ".items[].value"][..],
+            &br#"{"items":[{"value":1}]} {"items":[{"value":2}]}"#[..],
+            2,
+        ),
+        (
+            "hybrid-streaming-blocking",
+            &["-ijson", "[.items[].value] | sort"][..],
+            &br#"{"items":[{"value":1}]} {"items":[{"value":2}]}"#[..],
+            2,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = directory.path().join(format!("report-{index}.json"));
+        let mut args = vec!["-ojson", "-c", "--report-file", path.to_str().unwrap()];
+        args.extend_from_slice(extra_args);
+        let output = tq(&args, input);
+        assert_eq!(
+            output.code,
+            0,
+            "{extra_args:?}: {:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let report: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(report["execution"]["plan"], plan, "{extra_args:?}");
+        assert_eq!(report["documents"], documents, "{extra_args:?}");
+        assert_eq!(report["observations"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn event_plan_reports_input_vm_and_output_failures() {
+    let directory = tempdir().unwrap();
+    for (outcome, extra_args, input, stdout, results, documents) in [
+        (
+            "input-error",
+            &["-ojson", "-c", "."][..],
+            &b"1\n[2,"[..],
+            &b"[[],1]\n[[0],2]\n"[..],
+            2,
+            1,
+        ),
+        (
+            "resource-limit",
+            &["-ojson", "--max-vm-steps", "1", "range(0; 2)"][..],
+            &b"[1]"[..],
+            &b""[..],
+            0,
+            0,
+        ),
+        (
+            "output-error",
+            &["-ojson", r#"error("event failure")"#][..],
+            &b"[1]"[..],
+            &b""[..],
+            0,
+            0,
+        ),
+        (
+            "output-error",
+            &["-otoon", "--unframed", "empty"][..],
+            &b"[1]"[..],
+            &b""[..],
+            0,
+            1,
+        ),
+    ] {
+        let path = directory.path().join("report.json");
+        let mut args = vec![
+            "--stream",
+            "-ijson",
+            "--report-file",
+            path.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra_args);
+        let output = tq(&args, input);
+        assert_eq!(output.code, 5, "{extra_args:?}");
+        assert_eq!(output.stdout, stdout, "{extra_args:?}");
+
+        let report: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(report["execution"]["plan"], "events");
+        assert_eq!(report["execution"]["resource_outcome"], outcome);
+        assert_eq!(report["documents"], documents, "{extra_args:?}");
+
+        assert_eq!(report["results"], results);
+        assert_eq!(report["output_bytes"], stdout.len());
+        assert!(report["observations"][0]["steps"].as_u64().unwrap() > 0);
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn stream_errors_enable_streaming_and_preserve_error_event_order() {
     let output = tq(
         &["--stream-errors", "-ijson", "-ojson", "-c", "."],
@@ -885,6 +1050,25 @@ fn stream_errors_enable_streaming_and_preserve_error_event_order() {
         output.stdout,
         b"[[0],1]\n[\"Invalid numeric literal at line 1, column 8\",[1]]\n"
     );
+}
+
+#[test]
+fn stream_errors_preserve_complete_documents_before_a_token_limit() {
+    let output = tq(
+        &[
+            "--stream-errors",
+            "-ijson",
+            "-ojson",
+            "-c",
+            "--max-token-bytes",
+            "4",
+            ".",
+        ],
+        b"[1]\n[2]\n\"abcdef\"",
+    );
+    assert_eq!(output.code, 5);
+    assert_eq!(output.stdout, b"[[0],1]\n[[0]]\n[[0],2]\n[[0]]\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("token-bytes"));
 }
 
 #[test]
