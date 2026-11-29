@@ -2,7 +2,7 @@
 type: Playbook
 title: "Releasing tq"
 description: "Prepare, validate, package, and publish a coordinated tq release."
-generated: { by: codex/gpt-6-astra, at: 2026-09-15T18:15:13Z }
+generated: { by: codex/gpt-6.2-sol, at: 2026-11-29T07:48:04Z }
 ---
 
 # Releasing tq
@@ -10,6 +10,10 @@ generated: { by: codex/gpt-6-astra, at: 2026-09-15T18:15:13Z }
 All 4 public crates release together. The workspace manifest is the version
 source. Use `v<version>` tags and preserve existing tags and published bytes.
 The internal test-support crate is never published.
+
+The November 28 audit found that 0.5.1 appears in the changelog and workspace
+manifests without a corresponding GitHub tag or release. The latest published
+GitHub release in that audit was v0.5.0. Treat 0.5.1 as pending release review.
 
 ## Prepare a release PR
 
@@ -33,11 +37,11 @@ Run the Release candidate checks workflow with the reviewed tag.
 The workflow builds each target natively and retains verified archives as
 workflow artifacts. It does not publish a GitHub release or registry package.
 
-| Candidate target | Validation host |
-|---|---|
-| aarch64-apple-darwin | macos-15 |
-| x86_64-unknown-linux-gnu | ubuntu-24.04 |
-| aarch64-unknown-linux-gnu | ubuntu-24.04-arm |
+| Candidate target | GitHub runner | Local host |
+| --- | --- | --- |
+| aarch64-apple-darwin | macos-15 | Sideswipe |
+| x86_64-unknown-linux-gnu | ubuntu-24.04 | Ironhide, with Ubuntu 24.04 for the matching glibc baseline |
+| aarch64-unknown-linux-gnu | ubuntu-24.04-arm | Ubuntu 24.04 arm64 in Sideswipe's arm64 VM |
 
 This is the candidate validation matrix, not evidence that a given tag has
 passed. Do not advertise a target until that release's run succeeds.
@@ -108,6 +112,11 @@ license file, and a JSON query result.
 
 Archives use `tq-v<version>-<rust-target-triple>.tar.gz`.
 Each archive has `tq`, `LICENSE`, and `release.txt` at its root.
+The packaging script copies the repository's `LICENCE.md` to the existing
+archive entry `LICENSE`. The four public Cargo packages keep their own
+`LICENSE` entries listed in their manifests. Keep their text identical to
+`LICENCE.md`. The vendored TOON fixture retains its upstream `LICENSE` and
+manifest path.
 The metadata records tag, commit, compiler, source-date epoch, default features, target, and host.
 A `.sha256` sidecar records the digest and archive basename, without a builder
 path. Existing outputs cause failure rather than replacement.
@@ -125,12 +134,71 @@ non-clobbering publication. Compiler/preflight steps remain fixture shims;
 this smoke does not replace native release checks or authorize a release.
 Its temporary fixture tags do not tag the product repository.
 
+For an unpublished candidate, use a disposable local clone of the exact
+reviewed commit. A fixture tag in that clone can exercise the native recipe
+without tagging the product checkout or triggering GitHub. Extract and run the
+archive in the matching userspace. Also smoke-test a source install with the
+pinned compiler and a disposable installation root:
+
+```bash
+source scripts/toolchain-select.sh
+toolchain_select
+install_root=$(mktemp -d)
+cargo install --locked --path crates/tq-cli --bin tq --root "$install_root"
+"$install_root/bin/tq" --version
+printf '{"answer":42}\n' | "$install_root/bin/tq" -i json -o json -c '.answer'
+```
+
+Run the registry and Homebrew consumer checks below when the corresponding
+candidate packages and bottles are available. GitHub artifact uploads and
+release publication require their hosted steps and review.
+
 Download each workflow artifact and verify its sidecar with `shasum -a 256 -c`.
 For each manual target, also extract `tq` and compare its executable SHA-256
 with that version/target's reviewed identity; a mismatch blocks publication
 and requires source/profile/identity reconciliation, not a digest-only update.
 Collect the complete verified matrix before creating a draft GitHub release.
 Use the curated changelog section as its notes. Mark prereleases explicitly.
+
+## Run the native release contracts locally
+
+In a clean checkout of the candidate, install the pinned Rust toolchain and
+its components. Set `TQ_REFERENCE_JQ_URL` and `TQ_REFERENCE_JQ_SHA256` to the
+reviewed pair for the native host in
+`.github/workflows/regex-date-platform.yml`. Use a private target directory in
+the checkout and record any reviewed reference override with the evidence.
+
+```bash
+(
+    set -euo pipefail
+    source scripts/toolchain-select.sh
+    toolchain_select
+    rustc -vV
+    export CARGO_BUILD_TARGET
+    CARGO_BUILD_TARGET=$(rustc -vV | sed -n 's/^host: //p')
+    test -n "$CARGO_BUILD_TARGET"
+    source scripts/release-build-env.sh
+    cargo test --locked -p tq-core regex_date_platform_release_host_contract
+    cargo test --locked -p tq-cli ambient
+    cargo test --locked -p tq-cli --test platform_shell
+    cargo test --locked -p tq-core --test math_compat
+    unset TQ_JQ TQ_REFERENCE_JQ
+    TQ_JQ=$(./scripts/reference-jq-provision.sh)
+    export TQ_JQ
+    cargo install --locked --path crates/tq-cli --bin tq \
+        --target "$CARGO_BUILD_TARGET" --root "$PWD/target/tq-host"
+    export TQ_HOST_TQ="$PWD/target/tq-host/bin/tq"
+    "$TQ_HOST_TQ" --version
+    ./scripts/campaign-run.sh compatibility completion
+    cargo test --release --locked -p tq-test-support --test campaign_scripts
+)
+```
+
+Retain the local reports in `target/compatibility/`. GitHub uploads these as
+workflow artifacts. A release version without reviewed target-specific
+disparity files still needs a fresh compatibility campaign and review.
+Smokescreen can run the Windows ambient and platform-shell tests with native
+MSVC Rust. That coverage is separate from the Linux and macOS release contracts.
 
 ## Publish packages and install checks
 

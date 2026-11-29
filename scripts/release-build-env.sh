@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Source this before release builds. This is a source epoch, not build wall time.
 # tq 0.5.0 production baseline: 21bfc9bc114c04e6739927e82d257b146eae78b3.
 export SOURCE_DATE_EPOCH=1792022563

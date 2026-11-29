@@ -258,7 +258,9 @@ fn detached_group_helper() {
     let mut sleep = Command::new("sleep");
     sleep.arg("10").process_group(0);
     let mut child = sleep.spawn().expect("spawn dedicated-group descendant");
-    fs::write(pid_file, child.id().to_string()).expect("publish descendant pid");
+    let staging = std::path::Path::new(&pid_file).with_extension("tmp");
+    fs::write(&staging, child.id().to_string()).expect("write descendant pid");
+    fs::rename(staging, pid_file).expect("publish descendant pid before cancellation");
     child.wait().expect("reap dedicated-group descendant");
 }
 
@@ -410,7 +412,10 @@ fn interrupt_and_terminate_cancel_the_separately_grouped_coordinator() {
         assert_eq!(status.code(), Some(expected));
         assert!(started.elapsed() < Duration::from_secs(3));
         let pid: u32 = fs::read_to_string(&pid_file).unwrap().parse().unwrap();
-        assert!(!process_is_running(pid), "orphaned descendant {pid}");
+        assert!(
+            !process_is_running(pid),
+            "orphaned descendant {pid} after {signal}"
+        );
     }
 }
 

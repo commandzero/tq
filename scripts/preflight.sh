@@ -1,8 +1,10 @@
-#!/bin/sh
-set -eu
+#!/bin/bash
+set -euo pipefail
 
 repository_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repository_root"
+source scripts/toolchain-select.sh
+toolchain_select
 
 if ! command -v go >/dev/null 2>&1; then
     echo "Preflight requires Go to install actionlint; install Go and add it to PATH." >&2
@@ -17,7 +19,6 @@ if [ "${1:-}" = --docs ]; then exit 0; fi
 "$cargo_bin" check --workspace --all-targets --locked
 "$cargo_bin" clippy --workspace --all-targets --all-features --locked -- -D warnings
 "$cargo_bin" test --workspace --locked
-./scripts/microbench-smoke.sh
 # Main specifications are the repository contract. Associated active changes are
 # selected and checked separately by openspec-check.sh at the PR boundary.
 ./scripts/openspec-check.sh

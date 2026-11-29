@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 set -eu
 quick_entry_seconds=$(date +%s)
 quick_compile_seconds=0

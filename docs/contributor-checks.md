@@ -2,7 +2,7 @@
 type: Policy
 title: "Contributor checks"
 description: "Local validation, OpenSpec completion, and required PR checks."
-generated: { by: codex/gpt-6-astra, at: 2026-09-15T19:51:51Z }
+generated: { by: codex/gpt-6.2-sol, at: 2026-11-29T07:48:04Z }
 ---
 
 # Contributor checks
@@ -12,6 +12,8 @@ For documentation-only changes, use `./scripts/preflight.sh --docs`.
 Both commands validate the complete documentation bundle and repository tooling.
 The full command also checks Rust formatting, compilation, Clippy, tests,
 compile-fail doctests, and the main OpenSpec specifications.
+Run `./scripts/microbench-smoke.sh` when changing the Criterion cases or their
+instrumented paths, or when checking an optimized build for release.
 
 ## Install the pinned tools
 
@@ -21,11 +23,28 @@ builds reproduce the reviewed executable identities. Install it with
 and ShellCheck, then run from the repository root. Preflight checks for Go
 before running validation:
 
-```sh
+```bash
+source scripts/toolchain-select.sh
+toolchain_select
 source scripts/tools-versions.sh
-cargo install okf --version "$OKF_VERSION" --locked
+cargo install okf --version "$OKF_VERSION" --locked --root target/tools
 npm install --global "@fission-ai/openspec@$OPENSPEC_VERSION"
 GOBIN="$PWD/target/tools/bin" go install "github.com/rhysd/actionlint/cmd/actionlint@v$ACTIONLINT_VERSION"
+```
+
+The preflight, scope, benchmark smoke, and release archive entry points resolve
+the compiler's real bin directory with rustup and put it first on PATH. This
+keeps standalone Homebrew Rust tools from mixing with the pinned toolchain.
+To confirm the active compiler and reproduce the hosted minimum-Rust lane:
+
+```bash
+rustup toolchain install 1.95.0 --profile minimal
+(
+    source scripts/toolchain-select.sh
+    toolchain_select 1.95.0
+    rustc --version
+    cargo check --workspace --all-targets --locked
+)
 ```
 
 The Bash scripts support Bash 3.2 and require ripgrep for filename scans.
@@ -81,14 +100,30 @@ It never synchronizes or archives on the contributor's behalf.
 
 ## GitHub enforcement
 
-The PR workflow runs on every PR, including documentation, workflow, and body
-edits. It uses read-only permissions and cancels superseded runs.
-Require the `Repository preflight` check on main, with strict up-to-date checks,
-and require a PR review. Strict mode forces a head update and rerun when the
-base branch changes. Apply these settings after the workflow lands and its first
-successful run exists; configuration files alone do not enable branch protection.
+The `Repository preflight` job uses read-only permissions and cancels superseded
+runs. PRs use the committed base/head diff. Forward pushes on `main` use the
+previous tip and new head. Manual runs and pushes without a usable ancestor use
+full code validation. Workflow and validator changes take the code path. PR edits
+retain validation because GitHub uses the same event for base-branch changes and
+metadata changes. The OpenSpec completion step runs for both PR scopes.
 
-No remote setting changes when running local checks.
-Maintainers must activate the required check
-when adopting this workflow. The separate release-candidate workflow must pass
-on every listed native host before publishing archives.
+| Hosted job | Safe local equivalent |
+| --- | --- |
+| `preflight.yml` · `Repository preflight` | On Ironhide, run `./scripts/repo-check.sh scope BASE HEAD`, then the selected preflight command. For a PR, also run `./scripts/openspec-check.sh BASE HEAD` at the committed head. For code scope use the Rust 1.95.0 check above. Sideswipe can run these commands as a native macOS check. |
+| `regex-date-platform.yml` · `release-host-contract` and `release-check.yml` · `native-contract` | Run the [native release contracts](releasing.md#run-the-native-release-contracts-locally) on Ironhide Linux x86-64 and Sideswipe macOS arm64. |
+| `release-check.yml` · `native` | Run [native archive validation](releasing.md#validate-native-archives-before-publication) in a clean, disposable tag checkout for each target. |
+
+The November 28 audit found a Copilot rule with review on push and no required
+checks on `main`. After this workflow lands and records a successful PR run, a
+maintainer should open GitHub **Settings → Rules → Rulesets** and add an active
+branch ruleset for `main` or extend the existing one. Require changes through a
+PR with at least one approving review, require the GitHub Actions
+`Repository preflight` status check, and enable the option to require the
+branch to be up to date before merging. Retain existing rules and bypass
+settings, then verify the rule on an open PR. This is a separate GitHub
+administration step. [Required status checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
+
+Both Dependabot ecosystems check weekly. Candidate dependency changes can be
+tested with the same preflight in a disposable checkout. GitHub handles review
+requests, update PR creation, check reporting, cache service, and retention of
+workflow artifacts.

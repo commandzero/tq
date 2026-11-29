@@ -2,7 +2,7 @@
 type: Guide
 title: "Event-stream microbenchmarks"
 description: "In-process attribution, correctness checks, and reproducible Criterion comparisons."
-generated: { by: codex/gpt-6, at: 2026-09-16T03:37:48Z }
+generated: { by: codex/gpt-6.2-sol, at: 2026-11-29T07:48:04Z }
 ---
 
 # Event-stream microbenchmarks
@@ -23,7 +23,7 @@ export PATH="$toolchain_bin:$PATH"
 ```
 
 ```sh
-# Optimized build and correctness smoke, also called by full preflight and CI.
+# Explicit optimized build and correctness smoke.
 ./scripts/microbench-smoke.sh
 
 # All 50 cases, 30 samples each, 1 second warmup and 3 second measurement target.
