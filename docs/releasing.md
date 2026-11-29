@@ -142,7 +142,7 @@ pinned compiler and a disposable installation root:
 
 ```bash
 source scripts/toolchain-select.sh
-toolchain_select
+toolchain_select --repository
 install_root=$(mktemp -d)
 cargo install --locked --path crates/tq-cli --bin tq --root "$install_root"
 "$install_root/bin/tq" --version
@@ -172,7 +172,7 @@ the checkout and record any reviewed reference override with the evidence.
 (
     set -euo pipefail
     source scripts/toolchain-select.sh
-    toolchain_select
+    toolchain_select --repository
     rustc -vV
     export CARGO_BUILD_TARGET
     CARGO_BUILD_TARGET=$(rustc -vV | sed -n 's/^host: //p')

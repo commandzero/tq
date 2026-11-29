@@ -1,8 +1,8 @@
 #!/bin/bash
 # Source this helper from the repository root before invoking Rust tools.
 toolchain_select() {
-    local toolchain="${1:-}" cargo_path
-    if [[ -z $toolchain ]]; then
+    local toolchain="${1:?Pass --repository or a Rust toolchain version.}" cargo_path
+    if [[ $toolchain == --repository ]]; then
         toolchain=$(awk -F '"' '/^channel =/ {print $2}' rust-toolchain.toml) || return
     fi
     if [[ -z $toolchain ]]; then

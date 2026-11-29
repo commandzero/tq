@@ -25,7 +25,7 @@ before running validation:
 
 ```bash
 source scripts/toolchain-select.sh
-toolchain_select
+toolchain_select --repository
 source scripts/tools-versions.sh
 cargo install okf --version "$OKF_VERSION" --locked --root target/tools
 npm install --global "@fission-ai/openspec@$OPENSPEC_VERSION"

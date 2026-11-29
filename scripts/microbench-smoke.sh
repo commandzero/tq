@@ -4,7 +4,7 @@ set -euo pipefail
 repository_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repository_root"
 source scripts/toolchain-select.sh
-toolchain_select
+toolchain_select --repository
 cargo_bin=${CARGO:-cargo}
 
 # Criterion's test mode runs each case once, including its correctness oracle.
