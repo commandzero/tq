@@ -1,7 +1,7 @@
 //! Read structured, raw, and pull-driven document input.
 
 use super::detection::json_sequence_input_requested;
-use super::events::project_committed_input;
+use super::events;
 use super::{INPUT_BUFFER_BYTES, RunError};
 use crate::RunOptions;
 use std::fs::File;
@@ -58,6 +58,19 @@ pub(super) fn render_recovery_warning(
 ) -> io::Result<()> {
     writeln!(writer, "tq: ignoring parse error {context}: {message}")
 }
+fn project_committed_input<R: Read, F>(
+    options: &RunOptions,
+    format: InputFormat,
+    reader: R,
+    identity: &str,
+    emit: &mut F,
+) -> Result<bool, RunError>
+where
+    F: FnMut(StructuredInput) -> Result<bool, RunError>,
+{
+    events::project_committed_input(options, format, reader, identity, None, emit)
+}
+
 pub(super) fn for_each_structured_input<R: Read, F>(
     options: &RunOptions,
     stdin: &mut R,

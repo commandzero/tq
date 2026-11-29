@@ -226,6 +226,7 @@ impl<W: Write, E: Write> DocumentExecution<'_, '_, W, E> {
                 analysis.selected_plan,
                 ReportExecution {
                     analysis,
+                    documents: self.observations.len(),
                     retention: RetentionObservations::default(),
                     resource_outcome: result
                         .as_ref()

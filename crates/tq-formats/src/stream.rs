@@ -335,7 +335,7 @@ impl StreamRecord {
     }
 }
 
-/// Streams one JSON document as jq-compatible `[path,value]` leaf records and
+/// Streams JSON documents as jq-compatible `[path,value]` leaf records and
 /// `[path]` container-end records without constructing its DOM.
 ///
 /// The callback is invoked before more input is consumed. Returning an error
@@ -345,19 +345,33 @@ impl StreamRecord {
 /// # Errors
 ///
 /// Returns JSON syntax, numeric-envelope, depth, or callback failures.
-pub fn stream_json<R, F>(reader: R, options: StreamOptions, mut emit: F) -> Result<(), FormatError>
+pub fn stream_json<R, F>(reader: R, options: StreamOptions, emit: F) -> Result<(), FormatError>
 where
     R: std::io::Read,
     F: FnMut(Value) -> Result<(), String>,
 {
+    stream_json_with_document_count(reader, options, &mut 0, emit)
+}
+
+/// Streams JSON records and adds completed input documents to `documents`.
+/// The count includes documents completed before a later failure.
+///
+/// # Errors
+///
+/// Returns JSON syntax, resource, or callback failures.
+pub fn stream_json_with_document_count<R, F>(
+    reader: R,
+    options: StreamOptions,
+    documents: &mut usize,
+    mut emit: F,
+) -> Result<(), FormatError>
+where
+    R: Read,
+    F: FnMut(Value) -> Result<(), String>,
+{
     let mut emit_record = |record: StreamRecord| emit(record.into_value());
-    let mut consumer = EventProjector {
-        projector: Projector::new(
-            options.maximum_depth,
-            options.maximum_token_bytes,
-            &mut emit_record,
-        ),
-    };
+    let mut consumer =
+        EventProjector::new(options, &mut emit_record).with_document_count(Some(documents));
     if options.errors_as_values {
         consumer.projector.defer_error_record();
     }
@@ -1147,6 +1161,7 @@ type ReplacementCallback<'a> =
     &'a mut dyn FnMut(&[PathComponent], SelectionReplacement) -> Result<(), String>;
 
 struct Projector<'a, F> {
+    documents: Option<&'a mut usize>,
     frames: Vec<Frame>,
     last_path: Vec<PathComponent>,
     deferred_error_record: bool,
@@ -1171,6 +1186,7 @@ where
 {
     fn new(maximum_depth: usize, maximum_token_bytes: usize, emit: &'a mut F) -> Self {
         Self {
+            documents: None,
             frames: Vec::new(),
             last_path: Vec::new(),
             deferred_error_record: false,
@@ -1197,6 +1213,7 @@ where
         emit: &'a mut F,
     ) -> Self {
         Self {
+            documents: None,
             frames: Vec::new(),
             last_path: Vec::new(),
             deferred_error_record: false,
@@ -1225,6 +1242,7 @@ where
         replacement: ReplacementCallback<'a>,
     ) -> Self {
         Self {
+            documents: None,
             frames: Vec::new(),
             last_path: Vec::new(),
             deferred_error_record: false,
@@ -1252,6 +1270,16 @@ where
         self.pending_record = None;
         self.selection_observed = false;
         self.pending_replacement = None;
+    }
+
+    fn finish_document(&mut self) -> Result<(), String> {
+        if self.lifecycle {
+            self.finish_selection()?;
+        }
+        if let Some(documents) = &mut self.documents {
+            **documents = documents.saturating_add(1);
+        }
+        Ok(())
     }
 
     fn defer_error_record(&mut self) {
@@ -1651,6 +1679,13 @@ where
         }
     }
 
+    /// Adds each completed source document to the supplied counter.
+    #[must_use]
+    pub fn with_document_count(mut self, documents: Option<&'a mut usize>) -> Self {
+        self.projector.documents = documents;
+        self
+    }
+
     /// Emits a jq error value at the next expected value path.
     ///
     /// # Errors
@@ -1691,13 +1726,7 @@ where
                 }
                 Ok(())
             }
-            Event::DocumentEnd { .. } => {
-                if self.projector.lifecycle {
-                    self.projector.finish_selection()
-                } else {
-                    Ok(())
-                }
-            }
+            Event::DocumentEnd { .. } => self.projector.finish_document(),
             Event::ObjectStart { .. } => self.projector.begin(ContainerKind::Object),
             Event::ObjectEnd { .. } => self.projector.end(ContainerKind::Object),
             Event::ArrayStart { .. } => self.projector.begin(ContainerKind::Array),

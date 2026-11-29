@@ -24,7 +24,8 @@ use std::sync::atomic::Ordering;
 use tq_core::{Analysis, Compiled, Events, Plan, PlanKind, SourceId, Value, Vm, VmObservations};
 use tq_formats::{
     FormatError, InputFormat, InputRepresentation, JsonLinesDocumentSource, NativeFormat,
-    NativeInputObservation, StreamOptions, StreamRecord, probe_reader, stream_json, stream_toon,
+    NativeInputObservation, StreamOptions, StreamRecord, probe_reader,
+    stream_json_with_document_count, stream_toon,
 };
 
 #[allow(
@@ -48,6 +49,7 @@ pub(super) fn run_event_filter<R: Read, W: Write, E: Write>(
         stderr,
         trace_remaining: options.trace_limit,
         observations: VmObservations::default(),
+        documents: 0,
         last: None,
         results: 0,
     };
@@ -81,6 +83,7 @@ pub(super) fn run_event_filter<R: Read, W: Write, E: Write>(
             PlanKind::Events,
             ReportExecution {
                 analysis,
+                documents: executor.documents,
                 retention: RetentionObservations::default(),
                 resource_outcome: execution
                     .as_ref()
@@ -130,11 +133,7 @@ fn stream_reader_inner<R: Read, W: Write, E: Write>(
     if format == InputFormat::JsonSequence {
         return stream_projected_input(options, format, reader, identity, executor);
     }
-    let stream_options = StreamOptions {
-        maximum_depth: options.limits.depth,
-        maximum_token_bytes: options.limits.token_bytes,
-        errors_as_values: options.stream_errors,
-    };
+    let stream_options = stream_options(options);
     match format {
         InputFormat::Json => stream_json_into(buffered_input(reader), stream_options, executor),
         InputFormat::JsonLines => {
@@ -212,6 +211,7 @@ fn stream_projected_input<R: Read, W: Write, E: Write>(
     identity: &str,
     executor: &mut StreamExecutor<'_, W, E>,
 ) -> Result<(), RunError> {
+    let mut documents = 0;
     let mut emit = |input| match input {
         StructuredInput::Value(value) => executor.accept(value).map(|()| true),
         StructuredInput::Failure(failure) => {
@@ -224,7 +224,16 @@ fn stream_projected_input<R: Read, W: Write, E: Write>(
             unreachable!("native event projection emits values or failures")
         }
     };
-    project_committed_input(options, format, reader, identity, &mut emit).map(|_| ())
+    let result = project_committed_input(
+        options,
+        format,
+        reader,
+        identity,
+        Some(&mut documents),
+        &mut emit,
+    );
+    executor.documents = executor.documents.saturating_add(documents);
+    result.map(|_| ())
 }
 
 fn stream_json_lines_into<R: Read, W: Write, E: Write>(
@@ -264,13 +273,17 @@ fn stream_json_into<R: Read, W: Write, E: Write>(
     executor: &mut StreamExecutor<'_, W, E>,
 ) -> Result<(), RunError> {
     let mut execution_error = None;
-    let decoded = stream_json(reader, options, |record| match executor.accept(record) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            execution_error = Some(error);
-            Err("stream consumer stopped".to_owned())
+    let mut documents = 0;
+    let decoded = stream_json_with_document_count(reader, options, &mut documents, |record| {
+        match executor.accept(record) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                execution_error = Some(error);
+                Err("stream consumer stopped".to_owned())
+            }
         }
     });
+    executor.documents = executor.documents.saturating_add(documents);
     if let Some(error) = execution_error {
         return Err(error);
     }
@@ -299,7 +312,9 @@ fn stream_toon_into<R: Read, W: Write, E: Write>(
     if let Some(error) = execution_error {
         return Err(error);
     }
-    decoded.map_err(RunError::Input)
+    decoded.map_err(RunError::Input)?;
+    executor.documents = executor.documents.saturating_add(1);
+    Ok(())
 }
 
 pub(super) fn buffered_input<R: Read>(reader: R) -> BufReader<R> {
@@ -311,6 +326,7 @@ pub(super) fn project_committed_input<R: Read, F>(
     format: InputFormat,
     reader: R,
     identity: &str,
+    documents: Option<&mut usize>,
     emit: &mut F,
 ) -> Result<bool, RunError>
 where
@@ -322,7 +338,7 @@ where
     let format = NativeFormat::from_input(format).expect("input is committed");
     let staged_toon_events = requires_staged_toon_events(options, format.descriptor().input);
     if staged_toon_events {
-        return project_staged_toon_input(options, format, reader, identity, emit);
+        return project_staged_toon_input(options, format, reader, identity, documents, emit);
     }
     if !format.descriptor().events {
         return Err(RunError::Unsupported(format!(
@@ -353,14 +369,8 @@ where
     };
     let mut emit_record =
         |record: StreamRecord| publish(StructuredInput::Value(record.into_value()));
-    let mut projector = tq_formats::EventProjector::new(
-        StreamOptions {
-            maximum_depth: options.limits.depth,
-            maximum_token_bytes: options.limits.token_bytes,
-            errors_as_values: options.stream_errors,
-        },
-        &mut emit_record,
-    );
+    let mut projector = tq_formats::EventProjector::new(stream_options(options), &mut emit_record)
+        .with_document_count(documents);
     let decoded = input.consume_events(|observation| {
         match observation {
             NativeInputObservation::Event(event) => projector.consume(event),
@@ -407,6 +417,7 @@ fn project_staged_toon_input<R: Read, F>(
     format: NativeFormat,
     reader: R,
     identity: &str,
+    documents: Option<&mut usize>,
     emit: &mut F,
 ) -> Result<bool, RunError>
 where
@@ -434,14 +445,8 @@ where
                 Err("input consumer failed".to_owned())
             }
         };
-    let mut projector = tq_formats::EventProjector::new(
-        StreamOptions {
-            maximum_depth: options.limits.depth,
-            maximum_token_bytes: options.limits.token_bytes,
-            errors_as_values: options.stream_errors,
-        },
-        &mut emit_record,
-    );
+    let mut projector = tq_formats::EventProjector::new(stream_options(options), &mut emit_record)
+        .with_document_count(documents);
     while let Some(observation) = source.next_observation()? {
         let result = match observation {
             NativeInputObservation::Document(document) => {
@@ -480,6 +485,14 @@ where
         })?;
     }
     Ok(true)
+}
+
+fn stream_options(options: &RunOptions) -> StreamOptions {
+    StreamOptions {
+        maximum_depth: options.limits.depth,
+        maximum_token_bytes: options.limits.token_bytes,
+        errors_as_values: options.stream_errors,
+    }
 }
 
 fn emit_value_events(
@@ -551,6 +564,7 @@ struct StreamExecutor<'a, W, E> {
     stderr: &'a mut E,
     trace_remaining: usize,
     observations: VmObservations,
+    documents: usize,
     last: Option<Value>,
     results: usize,
 }

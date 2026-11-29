@@ -263,14 +263,11 @@ pub(super) fn write_report(
     execution: ReportExecution<'_>,
 ) -> Result<(), RunError> {
     let staged_toon_stream = options.stream && !options.strict;
-    let ReportExecution {
-        analysis,
-        retention,
-        resource_outcome,
-    } = execution;
+    let analysis = execution.analysis;
+    let retention = execution.retention;
     let report = serde_json::json!({
         "schema_version": 1,
-        "documents": observations.len(),
+        "documents": execution.documents,
         "results": results,
         "output_bytes": output_bytes,
         "execution": {
@@ -327,7 +324,7 @@ pub(super) fn write_report(
                     ))
                 },
             },
-            "resource_outcome": resource_outcome,
+            "resource_outcome": execution.resource_outcome,
         },
         "limits": {
             "input_bytes": options.limits.input_bytes,
@@ -462,6 +459,8 @@ pub(super) fn write_transcode_report(
 #[derive(Clone, Copy)]
 pub(super) struct ReportExecution<'a> {
     pub(super) analysis: &'a Analysis,
+    /// Decoded documents can share one aggregate VM observation.
+    pub(super) documents: usize,
     pub(super) retention: RetentionObservations,
     pub(super) resource_outcome: &'a str,
 }

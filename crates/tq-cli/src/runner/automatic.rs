@@ -74,45 +74,8 @@ pub(super) fn run_automatic_filter<R: Read, W: Write, E: Write, M>(
     stderr: &mut E,
     capture: Option<RunTestCaptureHandle>,
 ) -> Result<ExitStatus, RunError> {
-    let mut executor = AutomaticExecutor {
-        plan,
-        prefix: plan
-            .automatic_prefix()
-            .expect("automatic plan has a proven prefix")
-            .to_vec(),
-        projection: plan.automatic_projection().map(<[PathComponent]>::to_vec),
-        capture_paths: plan.automatic_capture_paths(),
-        variables,
-        output: ResultOutput::with_capture(stdout, options, capture),
-        stderr,
-        trace_remaining: options.trace_limit,
-        observations: VmObservations::default(),
-        retention: RetentionObservations::default(),
-        current: None,
-        current_item: None,
-        deferred_item: None,
-        collected: None,
-        hybrid_suffix: None,
-        last: None,
-        results: 0,
-        current_retained_results: 0,
-        current_retained_bytes: 0,
-        root_spool: runtime_spool_for(options),
-        root_probe: PrefixProbe::new(
-            plan.automatic_prefix()
-                .expect("automatic plan has a proven prefix"),
-        ),
-        root_fallback: None,
-        root_active: false,
-        root_object_order: Vec::new(),
-        root_object_latest: HashMap::new(),
-        root_object_seen: HashSet::new(),
-        root_runtime_error: None,
-        root_fatal: None,
-        root_index_bytes: 0,
-        root_index_limit: options.limits.preparation_memory_bytes,
-        root_step_start: None,
-    };
+    let output = ResultOutput::with_capture(stdout, options, capture);
+    let mut executor = AutomaticExecutor::new(plan, variables, output, stderr, None);
     let files = if options.files.is_empty() {
         vec![Path::new("-").to_owned()]
     } else {
@@ -155,6 +118,7 @@ pub(super) fn run_automatic_filter<R: Read, W: Write, E: Write, M>(
             analysis.selected_plan,
             ReportExecution {
                 analysis,
+                documents: executor.documents,
                 retention: executor.retention,
                 resource_outcome: "success",
             },
@@ -179,45 +143,8 @@ pub(super) fn run_hybrid_filter<R: Read, W: Write, E: Write>(
     stderr: &mut E,
     capture: Option<RunTestCaptureHandle>,
 ) -> Result<ExitStatus, RunError> {
-    let mut executor = AutomaticExecutor {
-        plan,
-        prefix: plan
-            .automatic_prefix()
-            .expect("hybrid plan has a proven producer prefix")
-            .to_vec(),
-        projection: plan.automatic_projection().map(<[PathComponent]>::to_vec),
-        capture_paths: plan.automatic_capture_paths(),
-        variables,
-        output: ResultOutput::with_capture(stdout, options, capture),
-        stderr,
-        trace_remaining: options.trace_limit,
-        observations: VmObservations::default(),
-        retention: RetentionObservations::default(),
-        current: None,
-        current_item: None,
-        deferred_item: None,
-        collected: Some(HybridCollection::new(plan, options)),
-        hybrid_suffix: Some(plan),
-        last: None,
-        results: 0,
-        current_retained_results: 0,
-        current_retained_bytes: 0,
-        root_spool: runtime_spool_for(options),
-        root_probe: PrefixProbe::new(
-            plan.automatic_prefix()
-                .expect("hybrid plan has a proven producer prefix"),
-        ),
-        root_fallback: None,
-        root_active: false,
-        root_object_order: Vec::new(),
-        root_object_latest: HashMap::new(),
-        root_object_seen: HashSet::new(),
-        root_runtime_error: None,
-        root_fatal: None,
-        root_index_bytes: 0,
-        root_index_limit: options.limits.preparation_memory_bytes,
-        root_step_start: None,
-    };
+    let output = ResultOutput::with_capture(stdout, options, capture);
+    let mut executor = AutomaticExecutor::new(plan, variables, output, stderr, Some(plan));
     let files = if options.files.is_empty() {
         vec![Path::new("-").to_owned()]
     } else {
@@ -265,6 +192,7 @@ pub(super) fn run_hybrid_filter<R: Read, W: Write, E: Write>(
             PlanKind::HybridBlocking,
             ReportExecution {
                 analysis,
+                documents: executor.documents,
                 retention: executor.retention,
                 resource_outcome: execution
                     .as_ref()
@@ -666,6 +594,7 @@ struct AutomaticExecutor<'a, W, E, M> {
     stderr: &'a mut E,
     trace_remaining: usize,
     observations: VmObservations,
+    documents: usize,
     retention: RetentionObservations,
     current: Option<Capture>,
     current_item: Option<Vec<PathComponent>>,
@@ -690,7 +619,54 @@ struct AutomaticExecutor<'a, W, E, M> {
     root_step_start: Option<u64>,
 }
 
-impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
+impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
+    fn new(
+        plan: &'a Plan<Compiled, M>,
+        variables: &'a BTreeMap<Arc<str>, Value>,
+        output: ResultOutput<'a, W>,
+        stderr: &'a mut E,
+        hybrid_suffix: Option<&'a Plan<Compiled, HybridBlocking>>,
+    ) -> Self {
+        let prefix = plan
+            .automatic_prefix()
+            .expect("automatic plan has a proven prefix");
+        let options = output.options;
+        Self {
+            plan,
+            prefix: prefix.to_vec(),
+            projection: plan.automatic_projection().map(<[PathComponent]>::to_vec),
+            capture_paths: plan.automatic_capture_paths(),
+            variables,
+            output,
+            stderr,
+            trace_remaining: options.trace_limit,
+            observations: VmObservations::default(),
+            documents: 0,
+            retention: RetentionObservations::default(),
+            current: None,
+            current_item: None,
+            deferred_item: None,
+            collected: hybrid_suffix.map(|plan| HybridCollection::new(plan, options)),
+            hybrid_suffix,
+            last: None,
+            results: 0,
+            current_retained_results: 0,
+            current_retained_bytes: 0,
+            root_spool: runtime_spool_for(options),
+            root_probe: PrefixProbe::new(prefix),
+            root_fallback: None,
+            root_active: false,
+            root_object_order: Vec::new(),
+            root_object_latest: HashMap::new(),
+            root_object_seen: HashSet::new(),
+            root_runtime_error: None,
+            root_fatal: None,
+            root_index_bytes: 0,
+            root_index_limit: options.limits.preparation_memory_bytes,
+            root_step_start: None,
+        }
+    }
+
     fn stream_selection(&self) -> StreamSelection {
         StreamSelection::new(self.prefix.clone(), self.projection.clone())
     }
@@ -1250,6 +1226,7 @@ impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
     }
 
     fn finish_source(&mut self) -> Result<(), RunError> {
+        self.documents = self.documents.saturating_add(1);
         if self.projection.is_some() {
             self.complete_projection_item()?;
         } else {
@@ -1718,6 +1695,7 @@ impl<W: Write, E: Write, M> SelectedRootSink for AutomaticExecutor<'_, W, E, M> 
     }
 
     fn finish_root(&mut self) -> Result<(), Self::Error> {
+        self.documents = self.documents.saturating_add(1);
         self.commit_root_stage().map_err(|error| {
             self.root_fatal = Some(error);
             "automatic root staging could not commit the validated root".to_owned()

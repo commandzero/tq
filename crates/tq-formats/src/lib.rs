@@ -54,8 +54,8 @@ pub use stream::{
     EventProjector, SelectedRootSink, SelectedStreamObservations, SelectionFallback,
     SelectionReplacement, StreamOptions, StreamRecord, StreamSelection, stream_json,
     stream_json_records, stream_json_selected_records, stream_json_selected_records_with_control,
-    stream_json_selected_roots_with_control, stream_toon, stream_toon_records,
-    stream_toon_selected_records, stream_toon_selected_records_with_control,
+    stream_json_selected_roots_with_control, stream_json_with_document_count, stream_toon,
+    stream_toon_records, stream_toon_selected_records, stream_toon_selected_records_with_control,
 };
 pub use structural::{
     JsonEventOptions, decode_json_event_stream, decode_json_events,

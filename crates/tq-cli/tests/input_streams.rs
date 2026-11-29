@@ -870,14 +870,84 @@ fn strict_json_stream_errors_after_preserving_prior_output() {
 }
 
 #[test]
+fn streaming_reports_count_completed_input_documents() {
+    let directory = tempdir().unwrap();
+    for (index, (plan, extra_args, input, documents)) in [
+        (
+            "events",
+            &["--stream", "-ijson", "."][..],
+            &b"[1,2]\n{}\n3\n"[..],
+            3,
+        ),
+        ("events", &["--stream", "-ijson", "."][..], &b" \n"[..], 0),
+        (
+            "events",
+            &["--stream", "-ijsonl", "."][..],
+            &b"[1,2]\n{}\n"[..],
+            2,
+        ),
+        (
+            "events",
+            &["--stream", "--seq", "."][..],
+            &b"\x1e[1,2]\n\x1e{\n\x1e{}\n"[..],
+            2,
+        ),
+        (
+            "events",
+            &["--stream", "-itoon", "."][..],
+            &b"a: 1\n"[..],
+            1,
+        ),
+        (
+            "events",
+            &["--stream", "--non-strict", "--toon-sequence-input", "."][..],
+            &b"\x1ea: 1\n\x1ea: 2\n"[..],
+            2,
+        ),
+        (
+            "subtree",
+            &["-ijson", ".items[].value"][..],
+            &br#"{"items":[{"value":1}]} {"items":[{"value":2}]}"#[..],
+            2,
+        ),
+        (
+            "hybrid-streaming-blocking",
+            &["-ijson", "[.items[].value] | sort"][..],
+            &br#"{"items":[{"value":1}]} {"items":[{"value":2}]}"#[..],
+            2,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = directory.path().join(format!("report-{index}.json"));
+        let mut args = vec!["-ojson", "-c", "--report-file", path.to_str().unwrap()];
+        args.extend_from_slice(extra_args);
+        let output = tq(&args, input);
+        assert_eq!(
+            output.code,
+            0,
+            "{extra_args:?}: {:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let report: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(report["execution"]["plan"], plan, "{extra_args:?}");
+        assert_eq!(report["documents"], documents, "{extra_args:?}");
+        assert_eq!(report["observations"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn event_plan_reports_input_vm_and_output_failures() {
     let directory = tempdir().unwrap();
-    for (outcome, extra_args, input, stdout, results) in [
+    for (outcome, extra_args, input, stdout, results, documents) in [
         (
             "input-error",
             &["-ojson", "-c", "."][..],
-            &b"[1,"[..],
-            &b"[[0],1]\n"[..],
+            &b"1\n[2,"[..],
+            &b"[[],1]\n[[0],2]\n"[..],
+            2,
             1,
         ),
         (
@@ -886,12 +956,14 @@ fn event_plan_reports_input_vm_and_output_failures() {
             &b"[1]"[..],
             &b""[..],
             0,
+            0,
         ),
         (
             "output-error",
             &["-ojson", r#"error("event failure")"#][..],
             &b"[1]"[..],
             &b""[..],
+            0,
             0,
         ),
         (
@@ -900,6 +972,7 @@ fn event_plan_reports_input_vm_and_output_failures() {
             &b"[1]"[..],
             &b""[..],
             0,
+            1,
         ),
     ] {
         let path = directory.path().join("report.json");
@@ -917,6 +990,7 @@ fn event_plan_reports_input_vm_and_output_failures() {
         let report: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(report["execution"]["plan"], "events");
         assert_eq!(report["execution"]["resource_outcome"], outcome);
+        assert_eq!(report["documents"], documents, "{extra_args:?}");
 
         assert_eq!(report["results"], results);
         assert_eq!(report["output_bytes"], stdout.len());
