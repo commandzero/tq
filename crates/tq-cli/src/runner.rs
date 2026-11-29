@@ -17,6 +17,7 @@ mod document;
 mod events;
 mod filter;
 mod input;
+mod input_options;
 mod output;
 mod query;
 mod reports;

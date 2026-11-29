@@ -221,13 +221,11 @@ impl<'a> ResolvedFilter<'a> {
         if let Some(explain) = options.explain {
             write_explain(explain, options, &analyzed, &analysis, output.stderr)?;
         }
-        let mut options = std::borrow::Cow::Borrowed(options);
-        if analysis.capabilities.input_line_number {
-            options.to_mut().jq_json_line_numbers = true;
-        }
+        let jq_json_line_numbers = analyzed.observes_input_line_number();
         let program = analyzed.compile().map_err(RunError::Compile)?;
         CompiledFilter {
-            options: &options,
+            options,
+            jq_json_line_numbers,
             variables,
             analysis,
             program,
@@ -273,6 +271,7 @@ fn select_plan(
 
 struct CompiledFilter<'a> {
     options: &'a RunOptions,
+    jq_json_line_numbers: bool,
     variables: BTreeMap<Arc<str>, Value>,
     analysis: Analysis,
     program: Program<Compiled>,
@@ -287,6 +286,7 @@ impl CompiledFilter<'_> {
     ) -> Result<ExitStatus, RunError> {
         let Self {
             options,
+            jq_json_line_numbers,
             variables,
             analysis,
             program,
@@ -326,6 +326,7 @@ impl CompiledFilter<'_> {
             }
             _ => DocumentPlan {
                 options,
+                jq_json_line_numbers,
                 variables: &variables,
                 plan: &program.document_plan(),
                 analysis: &analysis,

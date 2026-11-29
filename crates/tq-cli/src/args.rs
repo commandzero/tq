@@ -232,9 +232,6 @@ pub enum ExecutionOverride {
     reason = "independent jq-compatible CLI switches remain observable after validation"
 )]
 pub struct RunOptions {
-    /// Enable jq JSON source line buffering when requested by query analysis.
-    #[doc(hidden)]
-    pub jq_json_line_numbers: bool,
     /// Internal differential-test and benchmark plan override.
     #[doc(hidden)]
     pub execution_override: ExecutionOverride,
@@ -1151,7 +1148,6 @@ where
     }
 
     Ok(Command::Run(Box::new(RunOptions {
-        jq_json_line_numbers: false,
         execution_override: ExecutionOverride::Automatic,
         filter,
         files,

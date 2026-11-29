@@ -19,6 +19,7 @@ use super::super::{
         load_inputs, produce_proxy_remaining_inputs, produce_remaining_inputs,
         pull_remaining_input, selected_input_format,
     },
+    input_options::DocumentReadOptions,
 };
 use crate::RunOptions;
 
@@ -28,7 +29,7 @@ pub(super) struct ProxyHandoff {
 }
 
 pub(super) struct DocumentInputs<'a> {
-    pub(super) options: &'a RunOptions,
+    pub(super) options: DocumentReadOptions<'a>,
     pub(super) whole_input: bool,
     pub(super) proxy_sender: SyncSender<ProxyHandoff>,
 }
@@ -42,7 +43,7 @@ impl DocumentInputs<'_> {
         diagnostics: &mut Vec<String>,
         evaluate: &mut Evaluate<'_>,
     ) -> Result<(), RunError> {
-        let options = self.options;
+        let options = &self.options;
         if options.null_input && !self.whole_input {
             evaluate(StructuredInput::Value(Value::Null), None)?;
         } else if options.slurp && !options.raw_input {
@@ -69,7 +70,7 @@ impl DocumentInputs<'_> {
 }
 
 fn proxy_slurp(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     stdin: &mut impl Read,
     diagnostics: &mut Vec<String>,
     evaluate: &mut Evaluate<'_>,
@@ -105,7 +106,7 @@ fn slurped_document(inputs: Vec<Document>) -> InputValue {
 }
 
 fn structured_slurp(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     stdin: &mut impl Read,
     diagnostics: &mut Vec<String>,
     evaluate: &mut Evaluate<'_>,
@@ -113,7 +114,7 @@ fn structured_slurp(
     let mut values = Vec::new();
     let mut had_proxy = false;
     for_each_structured_input(
-        &remaining_options(options),
+        &options.with_run(&remaining_options(options)),
         stdin,
         diagnostics,
         &mut |input| match input {
@@ -151,7 +152,7 @@ fn remaining_options(options: &RunOptions) -> RunOptions {
 }
 
 fn streaming_cursor<R: Read + Send>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     stdin: &mut R,
     evaluate: &mut Evaluate<'_>,
 ) -> Result<(), RunError> {
@@ -210,12 +211,13 @@ fn evaluate_cursor(
 }
 
 fn proxy_cursor<R: Read + Send>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     stdin: &mut R,
     proxy_sender: SyncSender<ProxyHandoff>,
     evaluate: &mut Evaluate<'_>,
 ) -> Result<(), RunError> {
-    let remaining_options = remaining_options(options);
+    let remaining_run = remaining_options(options);
+    let remaining_options = options.with_run(&remaining_run);
     thread::scope(|scope| {
         let (request_sender, request_receiver) = sync_channel(0);
         let (sender, receiver) = sync_channel(0);
@@ -333,7 +335,7 @@ fn send_proxy(proxy: &SyncSender<ProxyHandoff>, bytes: Vec<u8>) -> Result<bool, 
 }
 
 fn loaded_cursor(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     stdin: &mut impl Read,
     diagnostics: &mut Vec<String>,
     evaluate: &mut Evaluate<'_>,
@@ -341,7 +343,7 @@ fn loaded_cursor(
     let recover_sequence = options.slurp
         && selected_input_format(options, Path::new("-")) == InputFormat::JsonSequence;
     let loaded = load_inputs(
-        &remaining_options(options),
+        &options.with_run(&remaining_options(options)),
         stdin,
         recover_sequence,
         diagnostics,

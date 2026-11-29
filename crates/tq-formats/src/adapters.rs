@@ -39,8 +39,6 @@ pub struct DecodeOptions {
     pub maximum_line_bytes: usize,
     /// Maximum delimited fields or active TOON sibling names and schema nodes.
     pub maximum_fields: usize,
-    /// Count LF-terminated JSON input lines as observed by jq queries.
-    pub jq_json_line_numbers: bool,
     /// TOON decoder controls.
     pub toon: DecoderConfig,
 }
@@ -87,7 +85,6 @@ impl Default for DecodeOptions {
             maximum_token_bytes: 8 * 1024 * 1024,
             maximum_line_bytes: 16 * 1024 * 1024,
             maximum_fields: 65_536,
-            jq_json_line_numbers: false,
             toon: DecoderConfig::default(),
         }
     }
@@ -202,8 +199,17 @@ impl<R: Read> JsonDocumentSource<R> {
         identity: impl Into<String>,
         options: DecodeOptions,
     ) -> Self {
+        Self::with_line_numbers(reader, identity, options, false)
+    }
+
+    pub(crate) fn with_line_numbers(
+        reader: R,
+        identity: impl Into<String>,
+        options: DecodeOptions,
+        jq_line_numbers: bool,
+    ) -> Self {
         Self::with_source(
-            JsonSource::new(reader, options.jq_json_line_numbers),
+            JsonSource::new(reader, jq_line_numbers),
             identity,
             JsonInputOptions {
                 maximum_depth: options.maximum_depth,

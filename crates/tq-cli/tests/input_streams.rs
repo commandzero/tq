@@ -246,6 +246,8 @@ fn json_line_numbers_follow_stdin_and_input_cursor() {
     let automatic = tq(&["-c", "input_line_number"], input);
     assert_eq!(automatic.code, 0);
     assert_eq!(automatic.stdout, b"1\n1\n");
+    let proxy = tq(&["-xc", "input_line_number"], input);
+    assert_eq!((proxy.code, proxy.stdout), (0, b"1\n1\n".to_vec()));
     let cursor = tq(
         &[
             "-n",

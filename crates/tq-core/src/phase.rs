@@ -65,8 +65,6 @@ pub struct Capabilities {
     pub subtree: bool,
     /// Requires a complete document.
     pub document: bool,
-    /// Observes the jq input line counter.
-    pub input_line_number: bool,
     /// Requires all input documents.
     pub whole_input: bool,
     /// Contains a blocking operator.
@@ -102,8 +100,6 @@ pub enum Effect {
     Subtree,
     /// Requires one document.
     Document,
-    /// Observes the jq input line counter.
-    InputLineNumber,
     /// Requires all input documents.
     WholeInput,
     /// Blocks on complete input/collection.
@@ -328,6 +324,7 @@ struct QueryInner {
     auxiliary_sources: BTreeMap<crate::SourceId, SourceFile>,
     ast: Arc<Expr>,
     analysis: Analysis,
+    observes_input_line_number: bool,
     modules: Vec<ModuleInfo>,
     resolve_options: ResolveOptions,
 }
@@ -355,6 +352,7 @@ impl Query<Parsed> {
                 auxiliary_sources: sources,
                 ast: Arc::new(ast),
                 analysis: Analysis::default(),
+                observes_input_line_number: false,
                 modules: Vec::new(),
                 resolve_options: ResolveOptions::default(),
             }),
@@ -386,8 +384,14 @@ impl Query<Resolved> {
         Arc::make_mut(&mut inner.ast)
     }
 
-    pub(crate) fn with_analysis(mut self, analysis: Analysis) -> Query<Analyzed> {
-        Arc::make_mut(&mut self.inner).analysis = analysis;
+    pub(crate) fn with_analysis(
+        mut self,
+        analysis: Analysis,
+        observes_input_line_number: bool,
+    ) -> Query<Analyzed> {
+        let inner = Arc::make_mut(&mut self.inner);
+        inner.analysis = analysis;
+        inner.observes_input_line_number = observes_input_line_number;
         self.change_phase()
     }
 }
@@ -510,6 +514,12 @@ pub struct Program<P: QueryPhase> {
 }
 
 impl Query<Analyzed> {
+    /// Reports whether the query references the builtin input line counter.
+    #[must_use]
+    pub fn observes_input_line_number(&self) -> bool {
+        self.inner.observes_input_line_number
+    }
+
     /// Compiles analyzed HIR and mandates bytecode validation.
     ///
     /// # Errors
@@ -1367,15 +1377,18 @@ mod tests {
     fn document_requirement_rejects_event_plan_before_input() {
         let resolved = resolve(parse("sort").unwrap(), &ResolveOptions::default()).unwrap();
         let program = resolved
-            .with_analysis(Analysis {
-                capabilities: Capabilities {
-                    document: true,
-                    blocking: true,
-                    ..Capabilities::default()
+            .with_analysis(
+                Analysis {
+                    capabilities: Capabilities {
+                        document: true,
+                        blocking: true,
+                        ..Capabilities::default()
+                    },
+                    causes: Vec::new(),
+                    ..Analysis::default()
                 },
-                causes: Vec::new(),
-                ..Analysis::default()
-            })
+                false,
+            )
             .compile()
             .unwrap();
         assert!(program.event_plan().is_err());
