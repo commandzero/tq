@@ -122,25 +122,23 @@ impl NativeChild {
                         process.GetExitCodeProcess().map_err(io_error)?,
                     ));
                 }
-            } else if self.job.is_none() {
-                // Even if the independent accounting handle was unavailable,
-                // the retained Tokio child still owns the exact root handle.
-                // NativeChild::prepare's outer JobObject wrapper adds a failing
-                // completion-port query to try_wait; bypass only that query,
-                // without consuming the wrapper or closing its job guard before
-                // the root has been reaped and resource collection attempted.
-                self.status = self.child.inner_mut().try_wait()?;
             } else {
                 #[cfg(test)]
-                if matches!(
-                    self.fault,
-                    Some(JobFault::ExitObservation | JobFault::ExitObservationWithoutAccounting)
-                ) {
+                if self.job.is_some()
+                    && matches!(
+                        self.fault,
+                        Some(
+                            JobFault::ExitObservation | JobFault::ExitObservationWithoutAccounting
+                        )
+                    )
+                {
                     return Err(io::Error::other(
                         "injected persistent job exit observation error",
                     ));
                 }
-                self.status = self.child.try_wait()?;
+                // The outer JobObject waits on the whole tree. Keep its guard
+                // for cleanup, but observe the retained root handle directly.
+                self.status = self.child.inner_mut().try_wait()?;
             }
         }
         Ok(self.status)
@@ -337,6 +335,39 @@ mod tests {
                 tokio::time::sleep(EXIT_POLL).await;
             }
             assert_eq!(owner.observe_exit().unwrap().unwrap().code(), Some(17));
+        });
+    }
+
+    #[test]
+    fn root_exit_is_observable_while_a_descendant_is_alive() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut command = tokio::process::Command::new("powershell.exe");
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference = 'Stop'; Start-Process powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 30'; exit 17",
+            ]);
+            let mut owner = NativeChild::prepare(command).unwrap().spawn().unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let exit = loop {
+                if let Some(status) = owner.observe_exit().unwrap() {
+                    break status;
+                }
+                assert!(std::time::Instant::now() < deadline, "root exit was not observed");
+                tokio::time::sleep(EXIT_POLL).await;
+            };
+            assert_eq!(exit.code(), Some(17));
+            assert!(!owner.tree_is_empty().unwrap());
+            owner.terminate().unwrap();
+            while !owner.tree_is_empty().unwrap() {
+                assert!(std::time::Instant::now() < deadline, "Job did not empty");
+                tokio::time::sleep(EXIT_POLL).await;
+            }
         });
     }
 

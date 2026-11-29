@@ -780,7 +780,9 @@ pub(crate) fn localtime(input: &Value, allowed: bool) -> Result<Value, VmError> 
     let timestamp = value_timestamp(input, "localtime")?;
     let timezone = TimeZone::try_system()
         .map_err(|_| runtime("system time zone is unavailable on this platform"))?;
-    Ok(datetime_array(timestamp.to_zoned(timezone).datetime()))
+    Ok(datetime_array(
+        timestamp.to_zoned_datetime(timezone).datetime(),
+    ))
 }
 
 pub(crate) fn mktime(input: &Value) -> Result<Value, VmError> {
@@ -817,7 +819,7 @@ pub(crate) fn strflocaltime(
             let timestamp = value_timestamp(input, "strflocaltime")?;
             let timezone = TimeZone::try_system()
                 .map_err(|_| runtime("system time zone is unavailable on this platform"))?;
-            strtime::format(format, &timestamp.to_zoned(timezone))
+            strtime::format(format, &timestamp.to_zoned_datetime(timezone))
         }
         Value::Array(_) => {
             let datetime = array_datetime(input, "strflocaltime")?;

@@ -1,19 +1,19 @@
 //! Windows capture owns overlapped pipes and a kill-on-close Job Object.
 //!
-//! Never call the wrapper's `wait`: it may spawn a blocking Job completion
-//! waiter. Use its nonblocking root observation, terminate the Job even on natural
-//! root exit, and drain cancellable pipe reads within a separate cleanup bound.
+//! Poll the root without waiting on the whole Job. Terminate the Job even on
+//! natural root exit and drain cancellable pipe reads within a separate bound.
 
 use std::{
+    any::Any,
     collections::BTreeMap,
     fs::{File, OpenOptions},
     io,
     os::windows::fs::OpenOptionsExt as _,
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
-use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, KillOnDrop};
+use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, JobObjectChild, KillOnDrop};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::windows::named_pipe::{NamedPipeServer, PipeMode, ServerOptions},
@@ -341,6 +341,16 @@ async fn capture(
     capture_child(invocation, output_limit, child, pipes, started).await
 }
 
+fn try_wait_for_root(child: &mut dyn ChildWrapper) -> io::Result<Option<ExitStatus>> {
+    if let Some(job) = (child as &mut dyn Any).downcast_mut::<JobObjectChild>() {
+        // JobObjectChild waits for the whole Job. Poll the retained root while
+        // keeping the outer wrapper alive to terminate any surviving children.
+        job.inner_mut().try_wait()
+    } else {
+        child.try_wait()
+    }
+}
+
 async fn capture_child(
     invocation: &Invocation,
     output_limit: Option<u64>,
@@ -369,12 +379,8 @@ async fn capture_child(
     let mut cleanup_started = None;
 
     loop {
-        // A retained process handle makes native try_wait safe even after root
-        // exit; cleanup addresses the Job handle, never a potentially reused PID.
         if exit.is_none() {
-            // JobObject::try_wait polls its completion port with a zero timeout
-            // and returns the root's status, unlike its whole-Job async wait.
-            exit = child.try_wait()?;
+            exit = try_wait_for_root(child.as_mut())?;
         }
         if cleanup_started.is_none() {
             let limited = out.exceeded.is_some() || err.exceeded.is_some();
