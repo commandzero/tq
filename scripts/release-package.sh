@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/toolchain-select.sh
-toolchain_select --repository
+toolchain_select --default
 tag=${1:?Usage: release-package.sh vVERSION}
 version=${tag#v}
 version_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'

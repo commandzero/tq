@@ -25,16 +25,17 @@ before running validation:
 
 ```bash
 source scripts/toolchain-select.sh
-toolchain_select --repository
+toolchain_select --default
 source scripts/tools-versions.sh
 cargo install okf --version "$OKF_VERSION" --locked --root target/tools
 npm install --global "@fission-ai/openspec@$OPENSPEC_VERSION"
 GOBIN="$PWD/target/tools/bin" go install "github.com/rhysd/actionlint/cmd/actionlint@v$ACTIONLINT_VERSION"
 ```
 
-The preflight, scope, benchmark smoke, and release archive entry points resolve
-the compiler's real bin directory with rustup and put it first on PATH. This
-keeps standalone Homebrew Rust tools from mixing with the pinned toolchain.
+The preflight, scope, benchmark smoke, and release archive entry points use
+`rust-toolchain.toml` by default and honor an explicit `RUSTUP_TOOLCHAIN`.
+They resolve the selected toolchain's bin directory with rustup and put it first
+on PATH, keeping standalone Homebrew Rust tools from mixing with it.
 To confirm the active compiler and reproduce the hosted minimum-Rust lane:
 
 ```bash

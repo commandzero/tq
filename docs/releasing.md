@@ -142,7 +142,7 @@ pinned compiler and a disposable installation root:
 
 ```bash
 source scripts/toolchain-select.sh
-toolchain_select --repository
+toolchain_select --default
 install_root=$(mktemp -d)
 cargo install --locked --path crates/tq-cli --bin tq --root "$install_root"
 "$install_root/bin/tq" --version
@@ -172,7 +172,7 @@ the checkout and record any reviewed reference override with the evidence.
 (
     set -euo pipefail
     source scripts/toolchain-select.sh
-    toolchain_select --repository
+    toolchain_select --default
     rustc -vV
     export CARGO_BUILD_TARGET
     CARGO_BUILD_TARGET=$(rustc -vV | sed -n 's/^host: //p')
@@ -277,6 +277,8 @@ For a validation-tooling failure, prefer preserving the source tag and running a
 reviewed maintenance workflow ref with that tag as its checkout input. The native
 workflows select Rust 1.99.0 explicitly, including its executable directory, so
 an older tag's floating Rust channel cannot override the reviewed compiler.
+The archive workflow also exports `RUSTUP_TOOLCHAIN` for the packaging script
+and its nested preflight.
 Record the workflow revision, source tag/commit, and successful run with release
 evidence. This does not permit source changes, approval refreshes, or skipped gates.
 

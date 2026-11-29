@@ -4,7 +4,7 @@ set -euo pipefail
 repository_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repository_root"
 source scripts/toolchain-select.sh
-toolchain_select --repository
+toolchain_select --default
 
 if ! command -v go >/dev/null 2>&1; then
     echo "Preflight requires Go to install actionlint; install Go and add it to PATH." >&2

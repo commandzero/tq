@@ -41,7 +41,8 @@ jobs:
           toolchain=$(awk -F '"' '/^channel =/ {print $2}' rust-toolchain.toml)
           rustup toolchain install "$toolchain" --profile minimal --component clippy --component rustfmt
           source scripts/toolchain-select.sh
-          toolchain_select --repository
+          toolchain_select "$toolchain"
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
           rustc --version
           export PATH="$PWD/target/tools/bin:$PATH"
           echo "$PWD/target/tools/bin" >> "$GITHUB_PATH"
