@@ -393,13 +393,7 @@ where
         })?
         .clone();
     match decoded {
-        Ok(_) => consumer
-            .projector
-            .flush_deferred()
-            .map_err(|message| FormatError::Parse {
-                format: InputFormat::Json,
-                message,
-            }),
+        Ok(_) => Ok(()),
         Err(JsonInputError::Syntax { position, message }) if options.errors_as_values => consumer
             .projector
             .error_value(
@@ -408,7 +402,6 @@ where
                 stream_error_path_is_null(&message),
                 stream_error_path_prefers_last_value(&message),
             )
-            .and_then(|()| consumer.projector.flush_deferred())
             .map_err(|message| FormatError::Parse {
                 format: InputFormat::Json,
                 message,
@@ -1276,6 +1269,7 @@ where
         if self.lifecycle {
             self.finish_selection()?;
         }
+        self.flush_deferred()?;
         if let Some(documents) = &mut self.documents {
             **documents = documents.saturating_add(1);
         }

@@ -1053,6 +1053,25 @@ fn stream_errors_enable_streaming_and_preserve_error_event_order() {
 }
 
 #[test]
+fn stream_errors_preserve_complete_documents_before_a_token_limit() {
+    let output = tq(
+        &[
+            "--stream-errors",
+            "-ijson",
+            "-ojson",
+            "-c",
+            "--max-token-bytes",
+            "4",
+            ".",
+        ],
+        b"[1]\n[2]\n\"abcdef\"",
+    );
+    assert_eq!(output.code, 5);
+    assert_eq!(output.stdout, b"[[0],1]\n[[0]]\n[[0],2]\n[[0]]\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("token-bytes"));
+}
+
+#[test]
 fn stream_reduce_consumes_event_values_through_inputs() {
     let output = tq(
         &[
