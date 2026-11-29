@@ -1,4 +1,4 @@
-//! Process-level diagnostics for recoverable document-root runtime failures.
+//! Process-level diagnostics and reports for document-plan failures.
 
 use std::{
     io::{Cursor, Write},
@@ -107,6 +107,49 @@ fn document_reports_record_the_terminal_vm_failure() {
         let report: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
         assert_eq!(report["execution"]["resource_outcome"], outcome);
+    }
+}
+
+#[test]
+fn document_reports_preserve_input_and_output_failures() {
+    let directory = tempfile::tempdir().unwrap();
+    for (arguments, input, stdout, outcome, results) in [
+        (
+            &["-ijson", "-ojson", "-c", ". + 1"][..],
+            &b"1\n\"x\"\n{\n"[..],
+            &b"2\n"[..],
+            "input-error",
+            1,
+        ),
+        (
+            &["-n", "-ojson", "-c", "--max-results", "1", "1, 2"][..],
+            &b""[..],
+            &b"1\n"[..],
+            "resource-limit",
+            1,
+        ),
+        (
+            &["-n", "-otoon", "--unframed", "empty"][..],
+            &b""[..],
+            &b""[..],
+            "output-error",
+            0,
+        ),
+    ] {
+        let path = directory.path().join(format!("{outcome}.json"));
+        let mut args = vec!["--report-file", path.to_str().unwrap()];
+        args.extend_from_slice(arguments);
+        let output = run_with_deadline(&args, input);
+        assert_eq!(output.status.code(), Some(5), "{outcome}");
+        assert_eq!(output.stdout, stdout, "{outcome}");
+
+        let report: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(report["execution"]["plan"], "document");
+        assert_eq!(report["execution"]["resource_outcome"], outcome);
+
+        assert_eq!(report["results"], results);
+        assert_eq!(report["output_bytes"], stdout.len());
     }
 }
 

@@ -61,26 +61,28 @@ impl DocumentPlan<'_> {
             stderr,
             observations: Vec::new(),
             runtime_error: None,
-            runtime_error_reported: false,
             proxy_receiver: Some(proxy_receiver),
         };
         let mut diagnostics = Vec::new();
-        DocumentInputs {
+        let result = DocumentInputs {
             options,
             whole_input,
             proxy_sender,
         }
         .drive(stdin, &mut diagnostics, &mut |input, cursor| {
             execution.evaluate(input, cursor)
-        })?;
-        for diagnostic in diagnostics {
-            writeln!(
-                execution.stderr,
-                "tq: {}",
-                process_input_diagnostic(&diagnostic)
-            )?;
-        }
-        execution.finish()
+        })
+        .and_then(|()| {
+            for diagnostic in diagnostics {
+                writeln!(
+                    execution.stderr,
+                    "tq: {}",
+                    process_input_diagnostic(&diagnostic)
+                )?;
+            }
+            Ok(())
+        });
+        execution.finish(result)
     }
 
     fn allows_recovery(&self, error: &VmError) -> bool {
@@ -107,7 +109,6 @@ struct DocumentExecution<'a, 'out, W, E> {
     stderr: &'out mut E,
     observations: Vec<VmObservations>,
     runtime_error: Option<VmError>,
-    runtime_error_reported: bool,
     proxy_receiver: Option<Receiver<ProxyHandoff>>,
 }
 
@@ -143,7 +144,6 @@ impl<W: Write, E: Write> DocumentExecution<'_, '_, W, E> {
         cursor: Option<InputCursor>,
     ) -> Result<bool, RunError> {
         let options = self.plan.options;
-        self.runtime_error_reported = false;
         let mut vm = Vm::new_with_variables(
             self.plan.plan,
             input,
@@ -159,15 +159,16 @@ impl<W: Write, E: Write> DocumentExecution<'_, '_, W, E> {
         } else {
             self.run_buffered(vm)?
         };
-        if let Some(error) = &error
-            && self.plan.allows_recovery(error)
-        {
+        let recoverable = error
+            .as_ref()
+            .filter(|error| self.plan.allows_recovery(error));
+        if let Some(error) = recoverable {
             report_document_runtime_error(self.stderr, error)?;
-            self.runtime_error_reported = true;
         }
+        let keep_going = error.is_none() || recoverable.is_some();
         record_document_observations(options, &mut self.observations, observations);
         self.runtime_error = error;
-        Ok(self.runtime_error.is_none() || self.runtime_error_reported)
+        Ok(keep_going)
     }
 
     fn run_buffered(&mut self, mut vm: Vm) -> Result<(Option<VmError>, VmObservations), RunError> {
@@ -208,15 +209,12 @@ impl<W: Write, E: Write> DocumentExecution<'_, '_, W, E> {
         Ok((runtime.err(), vm.observations()))
     }
 
-    fn finish(mut self) -> Result<ExitStatus, RunError> {
+    fn finish(mut self, result: Result<(), RunError>) -> Result<ExitStatus, RunError> {
         let options = self.plan.options;
-        let runtime_error = self
-            .runtime_error
-            .take()
-            .map(|error| self.document_error(error));
-        if runtime_error.is_none() {
-            self.output.results.finish()?;
-        }
+        let result = result.and_then(|()| match self.runtime_error.take() {
+            Some(error) => Err(self.document_error(error)),
+            None => self.output.results.finish(),
+        });
         if let Some(path) = &options.report_file {
             let analysis = self.plan.analysis;
             write_report(
@@ -229,17 +227,13 @@ impl<W: Write, E: Write> DocumentExecution<'_, '_, W, E> {
                 ReportExecution {
                     analysis,
                     retention: RetentionObservations::default(),
-                    resource_outcome: runtime_error.as_ref().map_or("success", resource_outcome),
+                    resource_outcome: result
+                        .as_ref()
+                        .map_or_else(|error| resource_outcome(error), |()| "success"),
                 },
             )?;
         }
-        if let Some(error) = runtime_error {
-            return if self.runtime_error_reported {
-                Ok(ExitStatus::Runtime)
-            } else {
-                Err(error)
-            };
-        }
+        result?;
         Ok(self
             .output
             .results
