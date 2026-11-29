@@ -361,16 +361,18 @@ pub fn extract_zip_member(
     let compressed_bytes = archive_file.metadata()?.len();
     let mut archive =
         ZipArchive::new(archive_file).map_err(|error| ArchiveError::Corrupt(error.to_string()))?;
-    let matching_members = archive
-        .file_names()
-        .filter(|name| *name == expected_member)
-        .count();
-    if matching_members != 1 {
-        return Err(ArchiveError::MissingMember(expected_member.to_owned()));
+    let mut member_index = None;
+    for (index, name) in archive.file_names().enumerate() {
+        let name = name.map_err(|error| ArchiveError::Corrupt(error.to_string()))?;
+        if name == expected_member && member_index.replace(index).is_some() {
+            return Err(ArchiveError::MissingMember(expected_member.to_owned()));
+        }
     }
 
+    let member_index =
+        member_index.ok_or_else(|| ArchiveError::MissingMember(expected_member.to_owned()))?;
     let mut member = archive
-        .by_name(expected_member)
+        .by_index(member_index)
         .map_err(|error| ArchiveError::Corrupt(error.to_string()))?;
     if member.size() > max_uncompressed_bytes {
         return Err(ArchiveError::SizeLimit {
