@@ -294,6 +294,17 @@ pub enum DuplicateKeyPolicy {
     LastValueFirstPosition,
 }
 
+impl From<tq_core::TranscodeDuplicatePolicy> for DuplicateKeyPolicy {
+    fn from(policy: tq_core::TranscodeDuplicatePolicy) -> Self {
+        use tq_core::TranscodeDuplicatePolicy;
+
+        match policy {
+            TranscodeDuplicatePolicy::Reject => Self::Reject,
+            TranscodeDuplicatePolicy::LastValueFirstPosition => Self::LastValueFirstPosition,
+        }
+    }
+}
+
 /// Array length information available at the opening event.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ArrayLengthCapability {

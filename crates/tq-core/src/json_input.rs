@@ -184,6 +184,12 @@ impl<R: Read> JsonInput<R> {
         self.position
     }
 
+    /// Returns the underlying source without reading from it.
+    #[must_use]
+    pub fn source(&self) -> &R {
+        self.reader.get_ref()
+    }
+
     /// Returns the largest number of source containers active during parsing.
     ///
     /// This includes containers whose contents were validated without being

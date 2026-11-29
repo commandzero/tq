@@ -31,7 +31,7 @@ The system SHALL select the transcode plan only when analysis proves that the re
 - **THEN** analysis chooses a path that can preserve those values before consuming input and does not claim direct event equivalence
 
 ### Requirement: Document-equivalent output
-For every accepted input without duplicate object names, the transcode plan SHALL emit the same canonical TOON 4.4 bytes and result framing as the document plan under the same input and output options. It MUST preserve outer object encounter order, array order, supported exact numbers, string contents, booleans, nulls, and empty containers. Table-value object key order SHALL follow the recursive header order required by 4.4, identically in both paths.
+For every accepted input, the transcode plan SHALL emit the same canonical TOON 4.4 bytes and result framing as the document plan under the same input and output options. It MUST preserve outer object encounter order, array order, supported exact numbers, string contents, booleans, nulls, and empty containers. Table-value object key order SHALL follow the recursive header order required by 4.4, identically in both paths.
 
 #### Scenario: Differential identity conversion
 - **WHEN** a correctness fixture is encoded through both transcode and forced-document plans
@@ -65,14 +65,22 @@ The transcode plan SHALL NOT construct the complete root document or a result-si
 - **THEN** retained structural state grows with active depth rather than completed sibling count outside bounded preparation
 
 ### Requirement: Streaming duplicate-key limitation
-The transcode plan SHALL preserve object encounter order and reject a repeated object name when encountered, without copying or prevalidating the complete source. JSON transcode does not provide the document plan's last-value-first-position normalization. Shape preparation MAY delay member publication, but MUST NOT silently normalize duplicates or promise already-published member bytes before shape determination. Explanations and compatibility documentation MUST identify this limitation before input consumption.
+The transcode plan SHALL keep the last value of a repeated JSON object key at the key's first encounter position. Strict TOON input SHALL reject repeated object paths. Transcode MUST decide object layout from the final retained members and MUST consume the source once within its existing preparation and spool limits. Explanations and run reports SHALL identify the active duplicate policy.
 
 #### Scenario: Late JSON duplicate
-- **WHEN** JSON sequence transcode encounters a repeated object name
-- **THEN** transcode reports an input error and identifies the current output record as incomplete, whether only its RS or additional body bytes were already written
+- **WHEN** JSON identity transcode encounters a repeated key at any object depth
+- **THEN** the last value replaces the earlier value in the original key position and the output agrees with document execution
+
+#### Scenario: Framed and unframed duplicate handling
+- **WHEN** JSON identity transcode writes a sequence record or a single unframed result containing repeated keys
+- **THEN** the complete result uses the same last-value-first-position policy
+
+#### Scenario: Strict TOON duplicate
+- **WHEN** strict TOON transcode encounters a repeated object path
+- **THEN** the decoder rejects the current document and normal publication boundaries still apply
 
 #### Scenario: Atomic duplicate failure
-- **WHEN** unframed JSON transcode encounters a repeated object name
+- **WHEN** unframed strict TOON transcode encounters a repeated object path
 - **THEN** it reports an input error and publishes no output bytes
 
 ### Requirement: Single-pass sequence publication
@@ -124,7 +132,7 @@ is established, using bounded memory and secure spooling when necessary.
 - **THEN** the system reports a cardinality error without publishing either result
 
 ### Requirement: Transcode observability
-Human-readable and machine-readable explanations and run reports SHALL identify the transcode plan, its eligibility proof, duplicate-key limitation, retained-state description, active limits, in-memory preparation high-water mark, spool bytes and output commitment mode. They MUST distinguish direct sequence publication from atomic unframed replay and describe shape-dependent object and array preparation without claiming that every object member is immediately writable or that upstream full-document streaming is bounded.
+Human-readable and machine-readable explanations and run reports SHALL identify the transcode plan, its eligibility proof, duplicate-key policy, retained-state description, active limits, in-memory preparation high-water mark, spool bytes and output commitment mode. They MUST distinguish direct sequence publication from atomic unframed replay and describe shape-dependent object and array preparation without claiming that every object member is immediately writable or that upstream full-document streaming is bounded.
 
 #### Scenario: Explain eligible transcode
 - **WHEN** explanation is requested for an eligible JSON identity conversion

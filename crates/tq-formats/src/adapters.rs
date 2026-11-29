@@ -16,6 +16,7 @@ use tq_core::{
 };
 use tq_toon::{DecoderConfig, decode_to_value};
 
+use crate::jq_json_reader::JsonSource;
 use crate::json5_input::{PreprocessError, preprocess};
 use crate::{Document, DocumentSource, FormatError, InputFormat};
 
@@ -161,7 +162,7 @@ impl crate::DocumentSource for VecDocumentSource {
 
 /// Incremental source for whitespace-separated JSON values.
 pub struct JsonDocumentSource<R: Read> {
-    reader: JsonInput<R>,
+    reader: JsonInput<JsonSource<R>>,
     identity: String,
     index: u64,
 }
@@ -176,8 +177,16 @@ impl<R: Read> JsonDocumentSource<R> {
     /// Creates a pull source with explicit JSON resource limits.
     #[must_use]
     pub fn with_options(reader: R, identity: impl Into<String>, options: JsonInputOptions) -> Self {
+        Self::with_source(JsonSource::new(reader, false), identity, options)
+    }
+
+    fn with_source(
+        source: JsonSource<R>,
+        identity: impl Into<String>,
+        options: JsonInputOptions,
+    ) -> Self {
         Self {
-            reader: JsonInput::new(reader, options),
+            reader: JsonInput::new(source, options),
             identity: identity.into(),
             index: 0,
         }
@@ -190,8 +199,17 @@ impl<R: Read> JsonDocumentSource<R> {
         identity: impl Into<String>,
         options: DecodeOptions,
     ) -> Self {
-        Self::with_options(
-            reader,
+        Self::with_line_numbers(reader, identity, options, false)
+    }
+
+    pub(crate) fn with_line_numbers(
+        reader: R,
+        identity: impl Into<String>,
+        options: DecodeOptions,
+        jq_line_numbers: bool,
+    ) -> Self {
+        Self::with_source(
+            JsonSource::new(reader, jq_line_numbers),
             identity,
             JsonInputOptions {
                 maximum_depth: options.maximum_depth,
@@ -218,7 +236,11 @@ impl<R: Read> JsonDocumentSource<R> {
         };
         let index = self.index;
         self.index = self.index.saturating_add(1);
-        let line_number = self.reader.position().line as u64;
+        let line_number = self
+            .reader
+            .source()
+            .line_number()
+            .unwrap_or(self.reader.position().line as u64);
         Ok(Some(Document {
             value,
             identity: self.identity.clone(),

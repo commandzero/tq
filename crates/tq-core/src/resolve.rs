@@ -1283,7 +1283,7 @@ pub fn analyze_with_context(
     if matches!(query.ast().kind, ExprKind::Identity) {
         add_effect(&mut analysis, Effect::SemanticIdentity, query.ast().span);
     }
-    analyze_expr(query.ast(), &mut analysis);
+    let observes_input_line_number = analyze_expr(query.ast(), &mut analysis);
     if context.whole_input || analysis.capabilities.whole_input {
         add_effect(&mut analysis, Effect::WholeInput, query.ast().span);
         add_effect(&mut analysis, Effect::Document, query.ast().span);
@@ -1362,7 +1362,7 @@ pub fn analyze_with_context(
             "the selected input or CLI mode does not expose automatic decoder events".to_owned(),
         );
     }
-    query.with_analysis(analysis)
+    query.with_analysis(analysis, observes_input_line_number)
 }
 
 fn optimize_resolved(expr: &mut Expr, rewrites: &mut Vec<OptimizerRewrite>) {
@@ -1785,8 +1785,10 @@ fn deferred_builtin(_name: &str) -> Option<&'static str> {
     clippy::too_many_lines,
     reason = "effect propagation exhaustively maps every syntax form"
 )]
-fn analyze_expr(expr: &Expr, analysis: &mut Analysis) {
+fn analyze_expr(expr: &Expr, analysis: &mut Analysis) -> bool {
+    let mut observes_input_line_number = false;
     work::postorder(expr, |expr| {
+        // Effects are recorded at the resolved node that requires them.
         match &expr.kind {
             ExprKind::Identity
             | ExprKind::Literal(_)
@@ -1833,53 +1835,9 @@ fn analyze_expr(expr: &Expr, analysis: &mut Analysis) {
                 add_effect(analysis, Effect::Subtree, expr.span);
                 add_effect(analysis, Effect::Generator, expr.span);
             }
-            ExprKind::Call { name, .. } => {
-                if BuiltinRegistry
-                    .get(name)
-                    .is_some_and(|builtin| builtin.blocking)
-                {
-                    add_effect(analysis, Effect::Blocking, expr.span);
-                }
-                if matches!(
-                    &**name,
-                    "range"
-                        | "inputs"
-                        | "paths"
-                        | "tostream"
-                        | "select"
-                        | "values"
-                        | "scalars"
-                        | "arrays"
-                        | "objects"
-                        | "iterables"
-                        | "booleans"
-                        | "numbers"
-                        | "strings"
-                        | "nulls"
-                        | "recurse"
-                        | "while"
-                        | "until"
-                        | "repeat"
-                ) {
-                    add_effect(analysis, Effect::Generator, expr.span);
-                }
-                if matches!(&**name, "input" | "inputs") {
-                    add_effect(analysis, Effect::WholeInput, expr.span);
-                }
-                if matches!(
-                    &**name,
-                    "env"
-                        | "input_filename"
-                        | "input_line_number"
-                        | "localtime"
-                        | "now"
-                        | "strflocaltime"
-                ) {
-                    // These builtins read process or source ambient state.  Keep
-                    // them on the document plan so the host can enforce the
-                    // capability policy and provide the current source context.
-                    add_effect(analysis, Effect::Document, expr.span);
-                }
+            ExprKind::Call { name, target, .. } => {
+                observes_input_line_number |=
+                    add_input_call_effects(analysis, name, *target, expr.span);
                 if &**name == "recurse" {
                     add_effect(analysis, Effect::Subtree, expr.span);
                 }
@@ -1947,6 +1905,61 @@ fn analyze_expr(expr: &Expr, analysis: &mut Analysis) {
             }
         }
     });
+    observes_input_line_number
+}
+
+fn add_input_call_effects(
+    analysis: &mut Analysis,
+    name: &str,
+    target: Option<CallTarget>,
+    span: Span,
+) -> bool {
+    if BuiltinRegistry
+        .get(name)
+        .is_some_and(|builtin| builtin.blocking)
+    {
+        add_effect(analysis, Effect::Blocking, span);
+    }
+    if matches!(
+        name,
+        "range"
+            | "inputs"
+            | "paths"
+            | "tostream"
+            | "select"
+            | "values"
+            | "scalars"
+            | "arrays"
+            | "objects"
+            | "iterables"
+            | "booleans"
+            | "numbers"
+            | "strings"
+            | "nulls"
+            | "recurse"
+            | "while"
+            | "until"
+            | "repeat"
+    ) {
+        add_effect(analysis, Effect::Generator, span);
+    }
+    if matches!(name, "input" | "inputs") {
+        add_effect(analysis, Effect::WholeInput, span);
+    }
+    if builtin_uses_context(name) {
+        add_effect(analysis, Effect::Document, span);
+    }
+    matches!(
+        (name, target),
+        ("input_line_number", Some(CallTarget::Builtin))
+    )
+}
+
+fn builtin_uses_context(name: &str) -> bool {
+    matches!(
+        name,
+        "env" | "input_filename" | "input_line_number" | "localtime" | "now" | "strflocaltime"
+    )
 }
 
 fn add_effect(analysis: &mut Analysis, effect: Effect, span: Span) {

@@ -2,6 +2,7 @@
 
 use super::detection::json_sequence_input_requested;
 use super::events;
+use super::input_options::DocumentReadOptions;
 use super::{INPUT_BUFFER_BYTES, RunError};
 use crate::RunOptions;
 use std::fs::File;
@@ -10,11 +11,10 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender};
-use tq_core::{InputCursor, InputValue, JsonInputOptions, Value, VmError};
+use tq_core::{InputCursor, InputValue, Value, VmError};
 use tq_formats::{
     DecodeOptions, FormatError, InputFormat, InputRepresentation, JsonDocumentSource,
-    JsonLinesDocumentSource, NativeFormat, NativeInputObservation, decode_bytes, probe_format,
-    probe_reader,
+    JsonLinesDocumentSource, NativeFormat, NativeInputObservation, probe_format, probe_reader,
 };
 
 #[allow(
@@ -72,7 +72,7 @@ where
 }
 
 pub(super) fn for_each_structured_input<R: Read, F>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     stdin: &mut R,
     diagnostics: &mut Vec<String>,
     emit: &mut F,
@@ -112,7 +112,7 @@ where
 }
 
 fn for_each_structured_reader<R: Read, F>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     format: InputFormat,
     reader: R,
     identity: &str,
@@ -125,27 +125,19 @@ where
     if format == InputFormat::Auto {
         if options.proxy_on_error {
             let bytes = read_limited(reader, options.limits.input_bytes, identity)?;
-            return match decode_bytes(&bytes, identity, decode_options(options, format)) {
-                Ok(documents) => {
-                    if options.stream {
-                        let selected = documents.first().map_or_else(
-                            || {
-                                probe_format(&bytes, options.limits.lookahead_bytes)
-                                    .map(|report| report.selected)
-                            },
-                            |document| Ok(document.format),
-                        )?;
-                        if NativeFormat::from_input(selected)
+            return match native_source_documents(&bytes, identity, options, format) {
+                Ok((selected, documents)) => {
+                    if options.stream
+                        && NativeFormat::from_input(selected)
                             .is_some_and(|native| native.descriptor().events)
-                        {
-                            return project_committed_input(
-                                options,
-                                selected,
-                                bytes.as_slice(),
-                                identity,
-                                emit,
-                            );
-                        }
+                    {
+                        return project_committed_input(
+                            options,
+                            selected,
+                            bytes.as_slice(),
+                            identity,
+                            emit,
+                        );
                     }
                     for document in documents {
                         if !emit(StructuredInput::Document(InputValue {
@@ -177,7 +169,7 @@ where
 }
 
 fn for_each_detected_structured_reader<R: Read, F>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     format: InputFormat,
     reader: R,
     identity: &str,
@@ -217,12 +209,12 @@ where
         }
         return Ok(true);
     }
-    if format == InputFormat::Json {
+    if format == InputFormat::Json && !options.jq_json_line_numbers {
         let reader = LimitedReader::new(reader, options.limits.input_bytes, identity);
-        let mut source = JsonDocumentSource::with_options(
+        let mut source = JsonDocumentSource::with_decode_options(
             BufReader::with_capacity(INPUT_BUFFER_BYTES, reader),
             identity,
-            json_input_options(options),
+            decode_options(options, format),
         );
         while let Some(document) = source.next_document()? {
             if !emit(StructuredInput::Document(InputValue {
@@ -261,7 +253,7 @@ where
 }
 
 fn for_each_committed_document<R: Read, F>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     format: InputFormat,
     reader: R,
     identity: &str,
@@ -273,12 +265,7 @@ where
     if options.stream {
         return project_committed_input(options, format, reader, identity, emit);
     }
-    let selection = NativeFormat::from_input(format)
-        .expect("input is committed")
-        .select_input(
-            decode_options(options, format),
-            InputRepresentation::Documents,
-        )?;
+    let selection = options.select_documents(format)?;
     let mut source = selection.open(reader, identity);
     while let Some(observation) = source.next_observation()? {
         let input = match observation {
@@ -312,7 +299,8 @@ pub(super) fn validate_proxy_event_source(
     options: &RunOptions,
     format: InputFormat,
 ) -> Result<(), FormatError> {
-    let (selected, documents) = native_source_documents(bytes, identity, options, format)?;
+    let options = DocumentReadOptions::new(options, false);
+    let (selected, documents) = native_source_documents(bytes, identity, &options, format)?;
     if selected == InputFormat::Json && documents.len() != 1 {
         return Err(FormatError::Parse {
             format: InputFormat::Json,
@@ -325,7 +313,7 @@ pub(super) fn validate_proxy_event_source(
 fn native_source_documents(
     bytes: &[u8],
     identity: &str,
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     format: InputFormat,
 ) -> Result<(InputFormat, Vec<tq_formats::Document>), FormatError> {
     let format = if format == InputFormat::Auto {
@@ -333,13 +321,7 @@ fn native_source_documents(
     } else {
         format
     };
-    let mut input = NativeFormat::from_input(format)
-        .expect("input is committed")
-        .select_input(
-            decode_options(options, format),
-            InputRepresentation::Documents,
-        )?
-        .open(bytes, identity);
+    let mut input = options.select_documents(format)?.open(bytes, identity);
     let mut documents = Vec::new();
     while let Some(observation) = input.next_observation()? {
         match observation {
@@ -409,7 +391,7 @@ pub(super) enum RemainingInputMessage {
 }
 
 pub(super) fn produce_remaining_inputs<R: Read>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     stdin: &mut R,
     requests: &Receiver<()>,
     sender: &SyncSender<RemainingInputMessage>,
@@ -423,7 +405,7 @@ pub(super) fn produce_remaining_inputs<R: Read>(
 }
 
 pub(super) fn produce_proxy_remaining_inputs<R: Read>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     stdin: &mut R,
     requests: &Receiver<()>,
     sender: &SyncSender<RemainingInputMessage>,
@@ -443,7 +425,7 @@ pub(super) fn produce_proxy_remaining_inputs<R: Read>(
 }
 
 fn produce_proxy_remaining_inputs_inner<R: Read>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     stdin: &mut R,
     requests: &Receiver<()>,
     sender: &SyncSender<RemainingInputMessage>,
@@ -497,7 +479,7 @@ fn produce_proxy_remaining_inputs_inner<R: Read>(
 }
 
 fn produce_remaining_inputs_inner<R: Read>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     stdin: &mut R,
     requests: &Receiver<()>,
     sender: &SyncSender<RemainingInputMessage>,
@@ -539,7 +521,7 @@ fn produce_remaining_inputs_inner<R: Read>(
 }
 
 fn produce_remaining_reader<R: Read>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     requested: InputFormat,
     reader: R,
     identity: &str,
@@ -562,7 +544,7 @@ fn produce_remaining_reader<R: Read>(
 }
 
 fn produce_committed_remaining_reader<R: Read>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     requested: InputFormat,
     reader: R,
     identity: &str,
@@ -590,12 +572,7 @@ fn produce_committed_remaining_reader<R: Read>(
             Ok(sender.send(message).is_ok() && requests.recv().is_ok())
         });
     }
-    let selection = NativeFormat::from_input(format)
-        .expect("input is committed")
-        .select_input(
-            decode_options(options, format),
-            InputRepresentation::Documents,
-        )?;
+    let selection = options.select_documents(format)?;
     let mut source = selection.open(reader, identity);
     let mut pending_request = true;
     loop {
@@ -676,7 +653,7 @@ pub(super) enum LoadedInputs {
 }
 
 pub(super) fn load_inputs<R: Read>(
-    options: &RunOptions,
+    options: &DocumentReadOptions<'_>,
     stdin: &mut R,
     recover_json_sequence: bool,
     diagnostics: &mut Vec<String>,
@@ -853,13 +830,6 @@ fn decode_json_sequence_recoverable(
         }
     }
     Ok((documents, diagnostics))
-}
-
-fn json_input_options(options: &RunOptions) -> JsonInputOptions {
-    JsonInputOptions {
-        maximum_depth: options.limits.depth,
-        maximum_token_bytes: options.limits.token_bytes,
-    }
 }
 
 pub(super) fn read_limited(

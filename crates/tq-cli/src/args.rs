@@ -1083,11 +1083,8 @@ where
         }
         pretty_json = false;
     }
-    let mut json_compatible_writer = WriterConfig::default();
-    if let JsonIndent::Spaces(indent) = json_indent {
-        json_compatible_writer.indent_size = usize::from(indent);
-    }
-    if json_controls && (toon_writer != json_compatible_writer || framing == ToonFraming::Unframed)
+    if json_controls
+        && (toon_writer != json_compatible_writer(json_indent) || framing == ToonFraming::Unframed)
     {
         return Err(CliError::Incompatible(
             "TOON output options cannot be applied to JSON or JSON Lines output".to_owned(),
@@ -1189,6 +1186,14 @@ where
         limits,
         capability_policy,
     })))
+}
+
+fn json_compatible_writer(indent: JsonIndent) -> WriterConfig {
+    let mut writer = WriterConfig::default();
+    if let JsonIndent::Spaces(indent) = indent {
+        writer.indent_size = usize::from(indent);
+    }
+    writer
 }
 
 fn expand_short_options(tokens: Vec<String>) -> Result<Vec<String>, CliError> {

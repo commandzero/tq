@@ -31,6 +31,7 @@ pub struct SelectedInput {
     format: NativeFormat,
     options: DecodeOptions,
     representation: InputRepresentation,
+    jq_json_line_numbers: bool,
 }
 
 impl NativeFormat {
@@ -59,6 +60,7 @@ impl NativeFormat {
             format: self,
             options,
             representation,
+            jq_json_line_numbers: false,
         })
     }
 }
@@ -230,6 +232,13 @@ pub struct CommittedInput<R: Read> {
 }
 
 impl SelectedInput {
+    /// Uses jq's LF-based line counter for ordinary JSON document metadata.
+    #[must_use]
+    pub const fn with_jq_json_line_numbers(mut self, enabled: bool) -> Self {
+        self.jq_json_line_numbers = enabled;
+        self
+    }
+
     /// Attaches source bytes without reading them.
     pub fn open<R: Read>(self, reader: R, identity: impl Into<String>) -> CommittedInput<R> {
         let identity = identity.into();
@@ -265,10 +274,11 @@ impl SelectedInput {
                     maximum_token_bytes: self.options.maximum_token_bytes,
                     representation: self.representation,
                 }),
-                NativeFormat::Json => InputState::Json(JsonDocumentSource::with_decode_options(
+                NativeFormat::Json => InputState::Json(JsonDocumentSource::with_line_numbers(
                     BufReader::with_capacity(64 * 1024, reader),
                     identity.clone(),
                     self.options,
+                    self.jq_json_line_numbers,
                 )),
                 NativeFormat::JsonLines => InputState::JsonLines(JsonLinesDocumentSource::new(
                     BufReader::new(reader),

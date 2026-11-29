@@ -49,7 +49,7 @@ The system SHALL provide the pinned manual's date/time behavior and policy-gover
 
 #### Scenario: Input line number with platform access denied
 - **WHEN** a query requests `input_line_number` for active input and platform access is not admitted
-- **THEN** evaluation returns the input context's one-based line number instead of a capability-policy error
+- **THEN** evaluation returns the input context's line number instead of a capability-policy error
 
 #### Scenario: Input line number unavailable
 - **WHEN** a library evaluation requests `input_line_number` without active or supplied input context
@@ -62,3 +62,14 @@ The system SHALL provide the pinned manual's date/time behavior and policy-gover
 #### Scenario: Native Windows date and metadata acceptance
 - **WHEN** date/time, environment-policy, filename, and physical-line cases execute on smokescreen
 - **THEN** native Windows jq 1.8.2 and tq observations from PowerShell retain reference/target identity and binary/newline behavior, without using WSL evidence or treating the implemented capture backend as completed acceptance; strict-report differences remain differences, not exact matches
+
+### Requirement: JSON input line counter
+When a filter observes `input_line_number` during ordinary JSON document input, the CLI SHALL report the jq line counter for the current source. An input line increments the counter when its terminating LF is read. JSON parser diagnostics SHALL retain the parser's physical source positions. Queries that do not observe this metadata SHALL retain their ordinary input demand.
+
+#### Scenario: Unterminated final JSON line
+- **WHEN** a JSON stream ends with a complete value on a line without a terminating LF
+- **THEN** `input_line_number` reports the number of LF-terminated lines read in that source and the final value is still available to the filter
+
+#### Scenario: Cursor reads the next JSON value
+- **WHEN** a filter consumes JSON through `input` or `inputs` and then reads the line number
+- **THEN** the line counter describes the most recently supplied value, including an unterminated final line

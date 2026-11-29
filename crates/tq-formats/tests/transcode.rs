@@ -234,7 +234,7 @@ fn strict_toon_duplicate_publishes_only_the_early_record_separator() {
 }
 
 #[test]
-fn json_duplicate_key_is_a_streaming_limitation() {
+fn json_streaming_consumer_can_request_strict_duplicate_rejection() {
     let input = br#"{"a":1,"a":2}"#;
     let error = transcode_json(
         input,

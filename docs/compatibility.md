@@ -33,6 +33,8 @@ See the [current results and numbered differences](tests/jq-manual/coverage.md#d
 
 `input` and `inputs` share the top-level input cursor. Consumed values are not evaluated again as later top-level inputs.
 
+On ordinary JSON input, `input_line_number` counts LF-terminated lines as jq does. An unterminated final line still supplies its JSON value.
+
 - The CLI enables environment, clock, timezone, and input-metadata access.
 - Embedded callers retain capability controls.
 - Call resolution checks names and arities before reading input.
@@ -126,7 +128,8 @@ The CLI derives these ceilings from available memory at startup:
 Identity JSON or strict TOON conversion may use the optimized `transcode` plan:
 
 - It is an optimization, not a query-language extension.
-- Duplicate JSON keys or TOON paths are rejected in this path.
+- Repeated JSON keys retain the last value at the first occurrence of the key.
+- Strict TOON rejects repeated paths.
 - Completed records survive later errors; a rejected record is not published.
 
 ## Compatibility evidence

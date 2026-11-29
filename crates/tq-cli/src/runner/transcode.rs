@@ -10,8 +10,8 @@ use std::io;
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 use tq_core::{
-    Analysis, Compiled, Plan, SourceId, Transcode, TranscodeCommitment, TranscodeDuplicatePolicy,
-    TranscodeInput, TranscodeLimits, TranscodeProof,
+    Analysis, Compiled, Plan, SourceId, Transcode, TranscodeCommitment, TranscodeInput,
+    TranscodeLimits, TranscodeProof,
 };
 use tq_formats::{
     FormatError, InputFormat, InputRepresentation, NativeFormat, OutputFormat, ToonFraming,
@@ -47,17 +47,15 @@ pub(super) fn transcode_proof(
     if options.sort_keys {
         return Err("sorted-key output requires document execution");
     }
-    let (input, duplicate_policy) = match format {
-        Some(InputFormat::Json) => (TranscodeInput::Json, TranscodeDuplicatePolicy::Reject),
-        Some(InputFormat::Toon) if options.strict => {
-            (TranscodeInput::Toon, TranscodeDuplicatePolicy::Reject)
-        }
+    let input = match format {
+        Some(InputFormat::Json) => TranscodeInput::Json,
+        Some(InputFormat::Toon) if options.strict => TranscodeInput::Toon,
         Some(InputFormat::Toon) => return Err("non-strict TOON requires document execution"),
         _ => return Err("selected input is not one common JSON or strict TOON syntax"),
     };
     Ok(TranscodeProof {
         input,
-        duplicate_policy,
+        duplicate_policy: input.duplicate_policy(),
         late_errors: true,
         canonical_toon_writer: true,
         commitment: match options.framing {
@@ -94,9 +92,7 @@ pub(super) fn run_transcode_filter<R: Read, W: Write>(
         TranscodeInput::Json => InputFormat::Json,
         TranscodeInput::Toon => InputFormat::Toon,
     };
-    let duplicate_keys = match proof.duplicate_policy {
-        TranscodeDuplicatePolicy::Reject => DuplicateKeyPolicy::Reject,
-    };
+    let duplicate_keys = DuplicateKeyPolicy::from(proof.duplicate_policy);
     let commitment = match proof.commitment {
         TranscodeCommitment::DirectValues => tq_toon::TranscodeCommitment::DirectValues,
         TranscodeCommitment::DirectSequence => tq_toon::TranscodeCommitment::DirectSequence,

@@ -620,17 +620,41 @@ fn internal_override_forces_document_plan_without_changing_output() {
 }
 
 #[test]
-fn identity_json_transcode_rejects_a_late_duplicate_without_partial_output() {
+fn identity_json_transcode_normalizes_duplicate_keys_in_first_key_order() {
     let (status, output, explain) = execute(
         &["--input-format", "json", "--explain-json", "."],
         br#"{"b":1,"a":2,"b":3}"#,
     );
-    assert_eq!(status.unwrap_err().status(), ExitStatus::Input);
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(status.unwrap(), ExitStatus::Success);
+    assert_eq!(output, b"b: 3\na: 2\n");
     let explain: serde_json::Value = serde_json::from_slice(&explain).unwrap();
     assert_eq!(explain["execution"]["plan"], "transcode");
-    assert_eq!(explain["execution"]["duplicate_policy"], "reject");
+    assert_eq!(
+        explain["execution"]["duplicate_policy"],
+        "last-value-first-position"
+    );
     assert_eq!(explain["execution"]["commitment_mode"], "direct-values");
+}
+
+#[test]
+fn identity_transcode_matches_document_output_for_nested_json_duplicates() {
+    let input = br#"{"z":{"x":1,"x":2},"a":false,"z":{"y":[{"b":1,"c":2,"b":3}]}}"#;
+    for framing in [&["-o", "toon-seq"][..], &["--unframed"][..]] {
+        let mut arguments = vec!["-i", "json"];
+        arguments.extend_from_slice(framing);
+        arguments.push(".");
+        let (status, output, error) = execute(&arguments, input);
+        *arguments.last_mut().unwrap() = "select(true)";
+        let (document_status, document_output, document_error) = execute(&arguments, input);
+        assert_eq!(
+            (status.unwrap(), error, output),
+            (ExitStatus::Success, Vec::new(), document_output)
+        );
+        assert_eq!(
+            (document_status.unwrap(), document_error),
+            (ExitStatus::Success, Vec::new())
+        );
+    }
 }
 
 #[test]

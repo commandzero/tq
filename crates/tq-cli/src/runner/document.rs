@@ -20,6 +20,7 @@ use super::{
     automatic::RetentionObservations,
     cancellation, flush_buffered_effects, flush_vm_effects,
     input::{StructuredInput, render_native_failure, render_recovery_warning},
+    input_options::DocumentReadOptions,
     is_recoverable_document_runtime_error,
     output::ResultOutput,
     process_input_diagnostic, record_document_observations, report_document_runtime_error,
@@ -35,6 +36,7 @@ mod live;
 
 pub(super) struct DocumentPlan<'a> {
     pub(super) options: &'a RunOptions,
+    pub(super) jq_json_line_numbers: bool,
     pub(super) variables: &'a BTreeMap<Arc<str>, Value>,
     pub(super) plan: &'a Plan<Compiled, Document>,
     pub(super) analysis: &'a Analysis,
@@ -50,6 +52,7 @@ impl DocumentPlan<'_> {
     ) -> Result<ExitStatus, RunError> {
         let (proxy_sender, proxy_receiver) = sync_channel(0);
         let options = self.options;
+        let read_options = DocumentReadOptions::new(options, self.jq_json_line_numbers);
         let whole_input = self.analysis.capabilities.whole_input;
         let mut execution = DocumentExecution {
             plan: self,
@@ -65,7 +68,7 @@ impl DocumentPlan<'_> {
         };
         let mut diagnostics = Vec::new();
         let result = DocumentInputs {
-            options,
+            options: read_options,
             whole_input,
             proxy_sender,
         }
