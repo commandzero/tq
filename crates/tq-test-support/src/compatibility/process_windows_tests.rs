@@ -314,7 +314,7 @@ impl ChildWrapper for FailingLifecycle {
         if matches!(self.failure, LifecycleFailure::Observe) {
             Err(io::Error::other("forced child observation error"))
         } else {
-            self.child.try_wait()
+            try_wait_for_root(self.child.as_mut())
         }
     }
     fn start_kill(&mut self) -> io::Result<()> {

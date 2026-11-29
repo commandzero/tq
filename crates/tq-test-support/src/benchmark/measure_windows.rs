@@ -109,8 +109,8 @@ pub(super) async fn measure_target_with_sinks(
             Ok(None) => {}
             Err(error) => {
                 failure.get_or_insert(MeasureError::Io(error));
-                // process-wrap's try_wait also queries its job completion
-                // port. Do not keep retrying that API after it has failed.
+                // Close the inspection Job before switching to the independent
+                // process handle for exit observation.
                 owner.close_inspection_job();
                 fallback = true;
             }
