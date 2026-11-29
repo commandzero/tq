@@ -2211,6 +2211,27 @@ fn hybrid_sort_matches_document_and_preserves_json_lines_boundaries() {
 }
 
 #[test]
+fn hybrid_sort_accepts_a_large_batch_value_limit_with_a_small_byte_budget() {
+    let (status, output, _) = execute(
+        &[
+            "-ijson",
+            "-ojson",
+            "-c",
+            "--hybrid-batch-values",
+            &usize::MAX.to_string(),
+            "--hybrid-in-flight-batches",
+            "1",
+            "--hybrid-in-flight-bytes",
+            "64",
+            "[.items[].value] | sort",
+        ],
+        br#"{"items":[{"value":2},{"value":1}]}"#,
+    );
+    assert_eq!(status.unwrap(), ExitStatus::Success);
+    assert_eq!(output, b"[1,2]\n");
+}
+
+#[test]
 fn hybrid_and_forced_document_agree_on_projected_sort_edge_cases() {
     let arguments = [
         "-ijson",

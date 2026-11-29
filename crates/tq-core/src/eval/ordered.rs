@@ -150,7 +150,7 @@ impl StableSortPipeline {
         let (sender, receiver) = mpsc::channel();
         let in_flight_bytes_limit = in_flight_bytes_limit.max(1);
         Self {
-            batch: Vec::with_capacity(batch_values_limit.max(1)),
+            batch: Vec::new(),
             batch_bytes: 0,
             batch_values_limit: batch_values_limit.max(1),
             batch_bytes_limit: batch_bytes_limit.clamp(1, in_flight_bytes_limit),
@@ -178,8 +178,8 @@ impl StableSortPipeline {
     ///
     /// # Errors
     ///
-    /// Returns a stable resource name when one value exceeds the byte envelope or
-    /// a worker disconnects.
+    /// Returns a stable resource name when one value exceeds the byte envelope,
+    /// the batch cannot grow, or a worker disconnects.
     pub fn push(&mut self, value: Value, estimated_bytes: usize) -> Result<(), &'static str> {
         self.check_cancellation()?;
         if estimated_bytes > self.in_flight_bytes_limit {
@@ -191,6 +191,9 @@ impl StableSortPipeline {
         {
             self.dispatch()?;
         }
+        if self.batch.len() == self.batch.capacity() {
+            self.reserve_batch_slot()?;
+        }
         self.batch.push(value);
         self.batch_bytes = self.batch_bytes.saturating_add(estimated_bytes);
         if self.batch.len() >= self.batch_values_limit || self.batch_bytes >= self.batch_bytes_limit
@@ -198,6 +201,21 @@ impl StableSortPipeline {
             self.dispatch()?;
         }
         Ok(())
+    }
+
+    #[cold]
+    fn reserve_batch_slot(&mut self) -> Result<(), &'static str> {
+        let reservation = if self.batch.is_empty() {
+            let slots_in_budget = self.batch_bytes_limit / std::mem::size_of::<Value>();
+            let initial_capacity = self
+                .batch_values_limit
+                .min(slots_in_budget)
+                .clamp(1, PARALLEL_SORT_THRESHOLD);
+            self.batch.try_reserve_exact(initial_capacity)
+        } else {
+            self.batch.try_reserve(1)
+        };
+        reservation.map_err(|_| "hybrid-batch-values")
     }
 
     /// Drains every run and performs deterministic pairwise stable merges.
@@ -231,8 +249,7 @@ impl StableSortPipeline {
         }
         let ordinal = self.next_ordinal;
         self.next_ordinal = self.next_ordinal.saturating_add(1);
-        let mut values =
-            std::mem::replace(&mut self.batch, Vec::with_capacity(self.batch_values_limit));
+        let mut values = std::mem::take(&mut self.batch);
         self.batch_bytes = 0;
         let sender = self.sender.clone();
         let cancellation = self.cancellation.clone();
