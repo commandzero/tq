@@ -217,21 +217,6 @@ pub(super) fn path_value(path: &Path) -> Value {
     )
 }
 
-pub(super) fn root_child_is_last(input: &Value, path: &[PathComponent]) -> bool {
-    let Some(component) = path.first() else {
-        return false;
-    };
-    match (input, component) {
-        (Value::Array(values), PathComponent::Index(index)) => {
-            index.saturating_add(1) == values.len()
-        }
-        (Value::Object(values), PathComponent::Key(key)) => {
-            values.keys().last().is_some_and(|last| last == key)
-        }
-        _ => false,
-    }
-}
-
 pub(super) fn getpath(input: &Value, path: &[PathComponent]) -> Result<Value, VmError> {
     let mut current = input.clone();
     for component in path {
@@ -269,35 +254,33 @@ pub(super) fn push_children(
 
 pub(super) fn tostream(input: &Value, limit: usize) -> Result<Vec<Value>, VmError> {
     let mut output = Vec::new();
-    tostream_at(input, Vec::new(), true, limit, &mut output)?;
+    tostream_at(input, Vec::new(), false, limit, &mut output)?;
     Ok(output)
 }
 
 fn tostream_at(
     value: &Value,
     path: Vec<PathComponent>,
-    root: bool,
+    close_after: bool,
     limit: usize,
     output: &mut Vec<Value>,
 ) -> Result<(), VmError> {
     if path.len() > limit {
         return Err(resource("path-stack"));
     }
-    let empty_container = matches!(value, Value::Array(values) if values.is_empty())
-        || matches!(value, Value::Object(values) if values.is_empty());
     match value {
         Value::Array(values) if !values.is_empty() => {
             for (index, child) in values.iter().enumerate() {
                 let mut child_path = path.clone();
                 child_path.push(PathComponent::Index(index));
-                tostream_at(child, child_path, false, limit, output)?;
+                tostream_at(child, child_path, index + 1 == values.len(), limit, output)?;
             }
         }
         Value::Object(values) if !values.is_empty() => {
-            for (key, child) in values.iter() {
+            for (index, (key, child)) in values.iter().enumerate() {
                 let mut child_path = path.clone();
                 child_path.push(PathComponent::Key(Arc::clone(key)));
-                tostream_at(child, child_path, false, limit, output)?;
+                tostream_at(child, child_path, index + 1 == values.len(), limit, output)?;
             }
         }
         _ => output.push(Value::array(vec![
@@ -305,10 +288,9 @@ fn tostream_at(
             value.clone(),
         ])),
     }
-    if !root {
+    // Each nonempty container closes at the path of its final child.
+    if close_after {
         output.push(Value::array(vec![path_value(&Path::new(path))]));
-    } else if root && empty_container {
-        // Empty roots were already emitted as scalar-like stream records.
     }
     Ok(())
 }

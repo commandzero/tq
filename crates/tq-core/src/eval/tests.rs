@@ -15,7 +15,7 @@ use super::{
     stable_sort_values,
 };
 use crate::{
-    InputCursor, InputValue, ResolveOptions, Value, Vm, VmLimits, VmObservations, analyze,
+    InputCursor, InputValue, Number, ResolveOptions, Value, Vm, VmLimits, VmObservations, analyze,
     bytecode::Operation, parse, resolve, vm::EffectState,
 };
 
@@ -837,6 +837,49 @@ fn path_and_stream_builtins_match_jq_order_and_creation() {
 }
 
 #[test]
+fn direct_tostream_closes_each_container_at_its_last_child() {
+    let input = serde_json::from_str(r#"{"a":[1,2],"z":{"b":3,"c":[]}}"#).unwrap();
+    let expected = [
+        r#"[["a",0],1]"#,
+        r#"[["a",1],2]"#,
+        r#"[["a",1]]"#,
+        r#"[["z","b"],3]"#,
+        r#"[["z","c"],[]]"#,
+        r#"[["z","c"]]"#,
+        r#"[["z"]]"#,
+    ];
+    let limits = VmLimits::default();
+    let materialized = super::structured_paths::tostream(&input, limits.path_stack).unwrap();
+    assert!(materialized.iter().map(Value::to_string).eq(expected));
+
+    let query = resolve(parse("tostream").unwrap(), &ResolveOptions::default()).unwrap();
+    let compiled = analyze(query).compile().unwrap();
+    let bytecode = compiled.bytecode();
+    let stop = AtomicBool::new(false);
+    let evaluator = super::Evaluator {
+        bytecode,
+        limits,
+        observations: Cell::new(VmObservations::default()),
+        cancellation: None,
+        stop: &stop,
+        input_cursor: None,
+        effects: Arc::new(EffectState::new_for_test()),
+    };
+    let mut streamed = Vec::new();
+    evaluator.emit_node(
+        bytecode.root(),
+        &input,
+        &BTreeMap::new(),
+        0,
+        &mut |outcome| {
+            streamed.push(outcome.unwrap());
+            true
+        },
+    );
+    assert_eq!(streamed, materialized);
+}
+
+#[test]
 fn keyed_sort_uses_every_value_from_its_filter() {
     assert_eq!(
         json(run(
@@ -1009,6 +1052,20 @@ fn parallel_collections_preserve_order_and_extrema_ties() {
     let maximum = extrema(&equal_values, true).pop().unwrap().unwrap();
     assert!(minimum.shares_node_with(&first_equal));
     assert!(maximum.shares_node_with(&last_equal));
+}
+
+#[test]
+fn extrema_order_nan_first_at_both_reduction_sizes() {
+    let nan = Value::Number(Number::from_runtime_f64(f64::NAN));
+    let one: Value = serde_json::from_str("1").unwrap();
+    for size in [2, PARALLEL_REDUCTION_THRESHOLD] {
+        let mut values = vec![one.clone(); size];
+        values[0] = nan.clone();
+        let input = Value::array(values);
+        let minimum = extrema(&input, false).pop().unwrap().unwrap();
+        assert!(matches!(minimum, Value::Number(value) if value.as_f64().is_nan()));
+        assert_eq!(extrema(&input, true), vec![Ok(one.clone())]);
+    }
 }
 
 #[test]
@@ -1524,6 +1581,24 @@ fn stable_sort_pipeline_bounds_runs_and_merges_deterministically() {
     assert_eq!(observations.batches, 3);
     assert!(observations.in_flight_batches <= 2);
     assert!(observations.in_flight_bytes <= 512);
+}
+
+#[test]
+fn sort_batches_fit_the_smaller_in_flight_budget() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut pipeline = StableSortPipeline::new(2, 1024, 1, 64);
+        pipeline.push(Value::string("b"), 40).unwrap();
+        pipeline.push(Value::string("a"), 40).unwrap();
+        sender.send(pipeline.finish().unwrap()).unwrap();
+    });
+    let (sorted, observations) = receiver
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("a batch that exceeds the worker budget must not block dispatch");
+    worker.join().unwrap();
+    assert_eq!(sorted, [Value::string("a"), Value::string("b")]);
+    assert_eq!(observations.batches, 2);
+    assert_eq!(observations.in_flight_bytes, 40);
 }
 
 #[test]

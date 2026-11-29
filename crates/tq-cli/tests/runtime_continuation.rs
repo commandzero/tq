@@ -79,6 +79,38 @@ fn recoverable_runtime_diagnostic_precedes_a_later_parse_diagnostic() {
 }
 
 #[test]
+fn document_reports_record_the_terminal_vm_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let report = directory.path().join("report.json");
+    for (query, steps, status, outcome) in [
+        (
+            r#"error("failed")"#,
+            "100",
+            ExitStatus::Runtime,
+            "output-error",
+        ),
+        ("range(0; 2)", "1", ExitStatus::Resource, "resource-limit"),
+    ] {
+        let output = run_with_deadline(
+            &[
+                "-n",
+                "-ojson",
+                "--report-file",
+                report.to_str().unwrap(),
+                "--max-vm-steps",
+                steps,
+                query,
+            ],
+            b"",
+        );
+        assert_eq!(output.status.code(), Some(i32::from(status.code())));
+        let report: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+        assert_eq!(report["execution"]["resource_outcome"], outcome);
+    }
+}
+
+#[test]
 fn embedded_uncaught_capability_denial_stops_without_eager_diagnostic() {
     let command = parse_args(["-ijson", "-ojson", "-c", "if . == null then env else . end"])
         .expect("ambient root-boundary arguments parse");

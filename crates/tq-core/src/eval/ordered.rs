@@ -68,9 +68,9 @@ pub(super) fn extrema(input: &Value, maximum: bool) -> Outcomes {
                 .map(|(_, value)| value)
         }
     } else if maximum {
-        values.iter().max()
+        values.iter().max_by(|left, right| jq_compare(left, right))
     } else {
-        values.iter().min()
+        values.iter().min_by(|left, right| jq_compare(left, right))
     };
     vec![Ok(selected.cloned().unwrap_or(Value::Null))]
 }
@@ -148,13 +148,14 @@ impl StableSortPipeline {
         in_flight_bytes_limit: usize,
     ) -> Self {
         let (sender, receiver) = mpsc::channel();
+        let in_flight_bytes_limit = in_flight_bytes_limit.max(1);
         Self {
             batch: Vec::with_capacity(batch_values_limit.max(1)),
             batch_bytes: 0,
             batch_values_limit: batch_values_limit.max(1),
-            batch_bytes_limit: batch_bytes_limit.max(1),
+            batch_bytes_limit: batch_bytes_limit.clamp(1, in_flight_bytes_limit),
             in_flight_batches_limit: in_flight_batches_limit.max(1),
-            in_flight_bytes_limit: in_flight_bytes_limit.max(1),
+            in_flight_bytes_limit,
             in_flight_batches: 0,
             in_flight_bytes: 0,
             next_ordinal: 0,

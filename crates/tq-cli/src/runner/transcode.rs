@@ -367,9 +367,30 @@ fn map_publication_error(error: PublicationError) -> RunError {
 }
 
 fn map_publication_buffer_error(error: io::Error) -> RunError {
-    if error.to_string().contains("spool") || error.to_string().contains("resource limit") {
+    if let Some(mapped) = map_wrapped_spool_error(&error) {
+        return mapped;
+    }
+    let message = error.to_string();
+    if message.contains("spool") || message.contains("resource limit") {
         RunError::Resource("transcode-preparation")
     } else {
         RunError::Io(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RunError, SpoolError, io, map_publication_buffer_error};
+
+    #[test]
+    fn publication_buffer_classifies_wrapped_spool_limits() {
+        for (spool, resource) in [
+            (SpoolError::OutputLimit, "output-bytes"),
+            (SpoolError::MemoryLimit, "transcode-preparation"),
+            (SpoolError::NestingLimit, "transcode-preparation"),
+        ] {
+            let error = map_publication_buffer_error(io::Error::other(spool));
+            assert!(matches!(error, RunError::Resource(actual) if actual == resource));
+        }
     }
 }

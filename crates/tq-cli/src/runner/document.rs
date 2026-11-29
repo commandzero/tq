@@ -25,6 +25,7 @@ use super::{
     process_input_diagnostic, record_document_observations, report_document_runtime_error,
     reports::{ReportExecution, write_report},
     test_file::RunTestCaptureHandle,
+    transcode::resource_outcome,
     vm_limits,
 };
 use crate::{ExitStatus, RunOptions};
@@ -209,7 +210,11 @@ impl<W: Write, E: Write> DocumentExecution<'_, '_, W, E> {
 
     fn finish(mut self) -> Result<ExitStatus, RunError> {
         let options = self.plan.options;
-        if self.runtime_error.is_none() {
+        let runtime_error = self
+            .runtime_error
+            .take()
+            .map(|error| self.document_error(error));
+        if runtime_error.is_none() {
             self.output.results.finish()?;
         }
         if let Some(path) = &options.report_file {
@@ -224,12 +229,16 @@ impl<W: Write, E: Write> DocumentExecution<'_, '_, W, E> {
                 ReportExecution {
                     analysis,
                     retention: RetentionObservations::default(),
-                    resource_outcome: "success",
+                    resource_outcome: runtime_error.as_ref().map_or("success", resource_outcome),
                 },
             )?;
         }
-        if let Some(error) = self.runtime_error.take() {
-            return self.finish_error(error);
+        if let Some(error) = runtime_error {
+            return if self.runtime_error_reported {
+                Ok(ExitStatus::Runtime)
+            } else {
+                Err(error)
+            };
         }
         Ok(self
             .output
@@ -237,11 +246,8 @@ impl<W: Write, E: Write> DocumentExecution<'_, '_, W, E> {
             .exit_status(options.exit_status, self.output.last.as_ref()))
     }
 
-    fn finish_error(&self, error: VmError) -> Result<ExitStatus, RunError> {
-        if self.runtime_error_reported {
-            return Ok(ExitStatus::Runtime);
-        }
-        Err(match error {
+    fn document_error(&self, error: VmError) -> RunError {
+        match error {
             VmError::Input { message } => RunError::Input(FormatError::Parse {
                 format: InputFormat::Auto,
                 message: message.to_string(),
@@ -256,7 +262,7 @@ impl<W: Write, E: Write> DocumentExecution<'_, '_, W, E> {
             }
             error if self.plan.allows_recovery(&error) => RunError::ReportedRuntime(error),
             error => RunError::Runtime(error),
-        })
+        }
     }
 }
 

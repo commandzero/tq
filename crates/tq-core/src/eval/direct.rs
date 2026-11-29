@@ -11,8 +11,7 @@ use super::schedule::{interpolation_capacity, interpolation_pieces, interpolatio
 use super::structured_paths::{
     bind_pattern, compare_paths_for_deletion, emit_stream_root, getpath,
     initialize_pattern_variables, is_pattern_mismatch, is_retryable_alternative_error, jq_path,
-    path_component_for_target, path_value, push_children, root_child_is_last, stream_event,
-    tostream, update_value,
+    path_component_for_target, path_value, push_children, stream_event, tostream, update_value,
 };
 use super::value_ops::{
     absolute_value, access_field, access_index, binary_add, binary_value, computed_key, explode,
@@ -796,7 +795,7 @@ impl Evaluator<'_> {
             Close(Vec<PathComponent>),
         }
 
-        let mut pending = vec![Frame::Visit(input.clone(), Vec::new(), true)];
+        let mut pending = vec![Frame::Visit(input.clone(), Vec::new(), false)];
         while let Some(frame) = pending.pop() {
             match frame {
                 Frame::Close(path) => {
@@ -807,7 +806,7 @@ impl Evaluator<'_> {
                         return true;
                     }
                 }
-                Frame::Visit(value, path, root) => {
+                Frame::Visit(value, path, close_after) => {
                     if path.len() > self.limits.path_stack {
                         return emit(Err(resource("path-stack")));
                     }
@@ -816,23 +815,31 @@ impl Evaluator<'_> {
                     }
                     match &value {
                         Value::Array(values) if !values.is_empty() => {
-                            if !root && (path.len() != 1 || root_child_is_last(input, &path)) {
+                            if close_after {
                                 pending.push(Frame::Close(path.clone()));
                             }
                             for (index, child) in values.iter().enumerate().rev() {
                                 let mut child_path = path.clone();
                                 child_path.push(PathComponent::Index(index));
-                                pending.push(Frame::Visit(child.clone(), child_path, false));
+                                pending.push(Frame::Visit(
+                                    child.clone(),
+                                    child_path,
+                                    index + 1 == values.len(),
+                                ));
                             }
                         }
                         Value::Object(values) if !values.is_empty() => {
-                            if !root && (path.len() != 1 || root_child_is_last(input, &path)) {
+                            if close_after {
                                 pending.push(Frame::Close(path.clone()));
                             }
-                            for (key, child) in values.iter().rev() {
+                            for (index, (key, child)) in values.iter().enumerate().rev() {
                                 let mut child_path = path.clone();
                                 child_path.push(PathComponent::Key(Arc::clone(key)));
-                                pending.push(Frame::Visit(child.clone(), child_path, false));
+                                pending.push(Frame::Visit(
+                                    child.clone(),
+                                    child_path,
+                                    index + 1 == values.len(),
+                                ));
                             }
                         }
                         _ => {
@@ -841,8 +848,7 @@ impl Evaluator<'_> {
                             if !emit(Ok(record)) {
                                 return false;
                             }
-                            if !root
-                                && (path.len() != 1 || root_child_is_last(input, &path))
+                            if close_after
                                 && !emit(Ok(Value::array(vec![path_value(&Path::new(path))])))
                             {
                                 return false;
