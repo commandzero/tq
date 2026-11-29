@@ -65,6 +65,8 @@ pub struct Capabilities {
     pub subtree: bool,
     /// Requires a complete document.
     pub document: bool,
+    /// Observes the jq input line counter.
+    pub input_line_number: bool,
     /// Requires all input documents.
     pub whole_input: bool,
     /// Contains a blocking operator.
@@ -100,6 +102,8 @@ pub enum Effect {
     Subtree,
     /// Requires one document.
     Document,
+    /// Observes the jq input line counter.
+    InputLineNumber,
     /// Requires all input documents.
     WholeInput,
     /// Blocks on complete input/collection.
@@ -159,7 +163,7 @@ impl std::fmt::Display for PlanKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TranscodeInput {
-    /// JSON streamed in encounter order, with duplicate names rejected late.
+    /// JSON with jq-compatible duplicate object names.
     Json,
     /// Strict TOON with duplicate rejection.
     Toon,
@@ -171,6 +175,19 @@ pub enum TranscodeInput {
 pub enum TranscodeDuplicatePolicy {
     /// A repeated object path rejects the current document.
     Reject,
+    /// A repeated JSON name replaces its value and keeps its original position.
+    LastValueFirstPosition,
+}
+
+impl TranscodeInput {
+    /// Returns the duplicate-key behavior required by this input format.
+    #[must_use]
+    pub const fn duplicate_policy(self) -> TranscodeDuplicatePolicy {
+        match self {
+            Self::Json => TranscodeDuplicatePolicy::LastValueFirstPosition,
+            Self::Toon => TranscodeDuplicatePolicy::Reject,
+        }
+    }
 }
 
 /// Output publication commitment carried by a transcode plan.
@@ -765,8 +782,7 @@ impl Program<Compiled> {
                 "writer options do not admit canonical structural transcode",
             ));
         }
-        let expected_policy = TranscodeDuplicatePolicy::Reject;
-        if proof.duplicate_policy != expected_policy {
+        if proof.duplicate_policy != proof.input.duplicate_policy() {
             return Err(plan_error(
                 "TQ-CAP-TRANSCODE-004",
                 "decoder or resource proof is inconsistent",
@@ -1333,7 +1349,7 @@ mod tests {
     fn json_transcode_proof() -> TranscodeProof {
         TranscodeProof {
             input: TranscodeInput::Json,
-            duplicate_policy: TranscodeDuplicatePolicy::Reject,
+            duplicate_policy: TranscodeDuplicatePolicy::LastValueFirstPosition,
             late_errors: true,
             canonical_toon_writer: true,
             commitment: TranscodeCommitment::DirectSequence,

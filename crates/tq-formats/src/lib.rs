@@ -16,6 +16,7 @@ mod delimited_profile;
 
 pub use delimited_profile::DelimitedLimits;
 mod input;
+mod jq_json_reader;
 mod json5_input;
 mod json_limits;
 mod json_recovery;
@@ -119,7 +120,7 @@ pub struct Document {
     pub format: InputFormat,
     /// Zero-based document index for multi-document sources.
     pub index: u64,
-    /// One-based physical source line reached while decoding this document.
+    /// Physical source line, or the selected jq line counter for JSON input.
     pub line_number: u64,
 }
 

@@ -225,6 +225,41 @@ fn input_line_number_matches_multiline_and_adjacent_json_values() {
 }
 
 #[test]
+fn json_input_line_number_counts_terminated_lines() {
+    for (input, expected) in [
+        (b"1\n2".as_slice(), b"1\n1\n".as_slice()),
+        (b"1\n2\n", b"1\n2\n"),
+        (b"1 2", b"0\n0\n"),
+        (b"{\n  \"a\": 1\n}", b"2\n"),
+        (b"{\n  \"a\": 1\n}\n", b"3\n"),
+    ] {
+        let result = tq(&["-ijson", "-c", "input_line_number"], input);
+        assert_eq!(result.code, 0);
+        assert_eq!(result.stdout, expected, "{input:?}");
+        assert_eq!(result.stderr, [] as [u8; 0]);
+    }
+}
+
+#[test]
+fn json_line_numbers_follow_stdin_and_input_cursor() {
+    let input = b"{\"a\":1}\n{\"a\":2}";
+    let automatic = tq(&["-c", "input_line_number"], input);
+    assert_eq!(automatic.code, 0);
+    assert_eq!(automatic.stdout, b"1\n1\n");
+    let cursor = tq(
+        &[
+            "-n",
+            "-ijson",
+            "-c",
+            "def line: input_line_number; [input, line, input, line]",
+        ],
+        input,
+    );
+    assert_eq!(cursor.code, 0);
+    assert_eq!(cursor.stdout, b"[{\"a\":1},1,{\"a\":2},1]\n");
+}
+
+#[test]
 fn input_eof_is_an_error() {
     let output = tq(&["-n", "-ijson", "-ojsonl", "input"], b"");
     assert_ne!(output.code, 0);

@@ -221,9 +221,13 @@ impl<'a> ResolvedFilter<'a> {
         if let Some(explain) = options.explain {
             write_explain(explain, options, &analyzed, &analysis, output.stderr)?;
         }
+        let mut options = std::borrow::Cow::Borrowed(options);
+        if analysis.capabilities.input_line_number {
+            options.to_mut().jq_json_line_numbers = true;
+        }
         let program = analyzed.compile().map_err(RunError::Compile)?;
         CompiledFilter {
-            options,
+            options: &options,
             variables,
             analysis,
             program,

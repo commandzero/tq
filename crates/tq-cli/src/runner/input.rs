@@ -10,7 +10,7 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender};
-use tq_core::{InputCursor, InputValue, JsonInputOptions, Value, VmError};
+use tq_core::{InputCursor, InputValue, Value, VmError};
 use tq_formats::{
     DecodeOptions, FormatError, InputFormat, InputRepresentation, JsonDocumentSource,
     JsonLinesDocumentSource, NativeFormat, NativeInputObservation, decode_bytes, probe_format,
@@ -219,10 +219,10 @@ where
     }
     if format == InputFormat::Json {
         let reader = LimitedReader::new(reader, options.limits.input_bytes, identity);
-        let mut source = JsonDocumentSource::with_options(
+        let mut source = JsonDocumentSource::with_decode_options(
             BufReader::with_capacity(INPUT_BUFFER_BYTES, reader),
             identity,
-            json_input_options(options),
+            decode_options(options, format),
         );
         while let Some(document) = source.next_document()? {
             if !emit(StructuredInput::Document(InputValue {
@@ -855,13 +855,6 @@ fn decode_json_sequence_recoverable(
     Ok((documents, diagnostics))
 }
 
-fn json_input_options(options: &RunOptions) -> JsonInputOptions {
-    JsonInputOptions {
-        maximum_depth: options.limits.depth,
-        maximum_token_bytes: options.limits.token_bytes,
-    }
-}
-
 pub(super) fn read_limited(
     mut reader: impl Read,
     limit: u64,
@@ -926,6 +919,7 @@ pub(super) fn decode_options(options: &RunOptions, format: InputFormat) -> Decod
         maximum_token_bytes: options.limits.token_bytes,
         maximum_line_bytes: options.limits.line_bytes,
         maximum_fields: options.limits.fields,
+        jq_json_line_numbers: options.jq_json_line_numbers,
         toon: toon_decoder_config(options),
     }
 }

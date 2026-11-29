@@ -1787,6 +1787,7 @@ fn deferred_builtin(_name: &str) -> Option<&'static str> {
 )]
 fn analyze_expr(expr: &Expr, analysis: &mut Analysis) {
     work::postorder(expr, |expr| {
+        // Effects are recorded at the resolved node that requires them.
         match &expr.kind {
             ExprKind::Identity
             | ExprKind::Literal(_)
@@ -1833,7 +1834,7 @@ fn analyze_expr(expr: &Expr, analysis: &mut Analysis) {
                 add_effect(analysis, Effect::Subtree, expr.span);
                 add_effect(analysis, Effect::Generator, expr.span);
             }
-            ExprKind::Call { name, .. } => {
+            ExprKind::Call { name, target, .. } => {
                 if BuiltinRegistry
                     .get(name)
                     .is_some_and(|builtin| builtin.blocking)
@@ -1866,19 +1867,8 @@ fn analyze_expr(expr: &Expr, analysis: &mut Analysis) {
                 if matches!(&**name, "input" | "inputs") {
                     add_effect(analysis, Effect::WholeInput, expr.span);
                 }
-                if matches!(
-                    &**name,
-                    "env"
-                        | "input_filename"
-                        | "input_line_number"
-                        | "localtime"
-                        | "now"
-                        | "strflocaltime"
-                ) {
-                    // These builtins read process or source ambient state.  Keep
-                    // them on the document plan so the host can enforce the
-                    // capability policy and provide the current source context.
-                    add_effect(analysis, Effect::Document, expr.span);
+                if let Some(effect) = builtin_context_effect(name, *target) {
+                    add_effect(analysis, effect, expr.span);
                 }
                 if &**name == "recurse" {
                     add_effect(analysis, Effect::Subtree, expr.span);
@@ -1949,12 +1939,27 @@ fn analyze_expr(expr: &Expr, analysis: &mut Analysis) {
     });
 }
 
+fn builtin_context_effect(name: &str, target: Option<CallTarget>) -> Option<Effect> {
+    match (name, target) {
+        ("input_line_number", Some(CallTarget::Builtin)) => Some(Effect::InputLineNumber),
+        (
+            "env" | "input_filename" | "input_line_number" | "localtime" | "now" | "strflocaltime",
+            _,
+        ) => Some(Effect::Document),
+        _ => None,
+    }
+}
+
 fn add_effect(analysis: &mut Analysis, effect: Effect, span: Span) {
     match effect {
         Effect::SemanticIdentity => analysis.capabilities.semantic_identity = true,
         Effect::EventStream => analysis.capabilities.event_stream = true,
         Effect::Subtree => analysis.capabilities.subtree = true,
         Effect::Document => analysis.capabilities.document = true,
+        Effect::InputLineNumber => {
+            analysis.capabilities.input_line_number = true;
+            analysis.capabilities.document = true;
+        }
         Effect::WholeInput => analysis.capabilities.whole_input = true,
         Effect::Blocking => analysis.capabilities.blocking = true,
         Effect::Mutation => analysis.capabilities.mutation = true,

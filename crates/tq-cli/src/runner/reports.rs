@@ -7,19 +7,9 @@ use crate::{ExplainFormat, RunOptions};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use tq_core::{
-    Analysis, Analyzed, PlanKind, Query, TranscodeInput, TranscodeProof, parallel_worker_count,
-};
+use tq_core::{Analysis, Analyzed, PlanKind, Query, TranscodeInput, parallel_worker_count};
 use tq_formats::{InputFormat, NativeFormat};
 use tq_toon::PreparationObservations;
-
-const JSON_DUPLICATE_LIMITATION: &str = "JSON duplicates reject the current streamed record; use a document plan for last-value normalization";
-
-fn duplicate_key_limitation(proof: Option<TranscodeProof>) -> Option<&'static str> {
-    proof
-        .is_some_and(|proof| proof.input == TranscodeInput::Json)
-        .then_some(JSON_DUPLICATE_LIMITATION)
-}
 
 #[allow(
     clippy::too_many_lines,
@@ -72,9 +62,6 @@ pub(super) fn write_explain(
             if let Some(proof) = &analysis.transcode_proof {
                 writeln!(stderr, "identity-proof: semantic-identity")?;
                 writeln!(stderr, "duplicate-policy: {:?}", proof.duplicate_policy)?;
-                if let Some(limitation) = duplicate_key_limitation(Some(*proof)) {
-                    writeln!(stderr, "duplicate-key-limitation: {limitation}")?;
-                }
                 writeln!(stderr, "commitment-mode: {:?}", proof.commitment)?;
             }
             if let Some(proof) = &analysis.stream_proof {
@@ -177,7 +164,6 @@ pub(super) fn write_explain(
                 "transcode_rejection": analysis.transcode_rejection,
                 "identity_proof": analysis.transcode_proof.map(|_| "semantic-identity"),
                 "duplicate_policy": analysis.transcode_proof.map(|proof| proof.duplicate_policy),
-                "duplicate_key_limitation": duplicate_key_limitation(analysis.transcode_proof),
                 "commitment_mode": analysis.transcode_proof.map(|proof| proof.commitment),
                 "high_water": {
                     "available_in_report": true
@@ -414,7 +400,7 @@ pub(super) fn write_transcode_report(
             "detection": detection,
             "proof": analysis.transcode_proof,
             "transcode_rejection": analysis.transcode_rejection,
-            "duplicate_key_limitation": duplicate_key_limitation(analysis.transcode_proof),
+            "duplicate_policy": proof.duplicate_policy,
             "retained_working_set": "whole object/array candidates and recursive schemas in a bounded preparation arena; spills only as needed within configured limits",
             "preparation_policy": "replay complete candidate object/array bodies after recursive schema and layout selection; use spool only when memory preparation limits require it",
             "spooled": observations.spool_bytes_written > 0,
