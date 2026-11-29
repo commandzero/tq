@@ -53,7 +53,7 @@ pub(super) fn run_filter<R: Read + Send, W: Write, E: Write>(
     filter.run(
         stdin,
         output,
-        InputPlan {
+        &InputPlan {
             events: automatic && decoder_events_available(options, options.input_format),
             transcode: explicit_transcode_format(options),
             detections: Vec::new(),
@@ -147,7 +147,7 @@ impl<'a> ResolvedFilter<'a> {
             if uses_stdin {
                 return self.run_proxy_input(stdin, output, input);
             }
-            return self.run(stdin, output, input);
+            return self.run(stdin, output, &input);
         }
         let common = auto_file_common_format(options)?;
         let input = InputPlan {
@@ -158,7 +158,7 @@ impl<'a> ResolvedFilter<'a> {
         if uses_stdin {
             return self.run_probed_stdin(stdin, output, input);
         }
-        self.run(stdin, output, input)
+        self.run(stdin, output, &input)
     }
 
     fn run_proxy_input<R: Read + Send, W: Write, E: Write>(
@@ -175,7 +175,7 @@ impl<'a> ResolvedFilter<'a> {
             Err(error) => return Err(error.into()),
         };
         input.events &= stdin_events;
-        self.run(&mut bytes.as_slice(), output, input)
+        self.run(&mut bytes.as_slice(), output, &input)
     }
 
     fn run_probed_stdin<R: Read + Send, W: Write, E: Write>(
@@ -195,14 +195,14 @@ impl<'a> ResolvedFilter<'a> {
             .detections
             .push(DetectionObservation::new("<stdin>", &probe));
         input.events = input.events && decoder_events_available(options, probe.selected);
-        self.run(&mut replay, output, input)
+        self.run(&mut replay, output, &input)
     }
 
     fn run<R: Read + Send, W: Write, E: Write>(
         self,
         stdin: &mut R,
         output: FilterOutput<'_, W, E>,
-        input: InputPlan,
+        input: &InputPlan,
     ) -> Result<ExitStatus, RunError> {
         let Self {
             options,

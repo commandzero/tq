@@ -7,10 +7,13 @@ use super::managed_work::{
     task_owned_by_optional, task_owned_by_path_collection, task_owned_by_pull_consumer,
     task_owned_by_sql,
 };
+use super::origins::LexicalEnvironment;
 use super::structured_paths::is_retryable_alternative_error;
 use super::{UserFrames, catch_value, is_catchable_error};
-use crate::{Bytecode, Path, VmError, VmLimits, VmObservations};
-use std::sync::atomic::AtomicBool;
+use crate::{
+    Bytecode, Path, Value, VmError, VmLimits, VmObservations, bytecode::BindingPatternOperand,
+};
+use std::sync::{Arc, atomic::AtomicBool};
 
 pub(super) struct ErrorUnwind<'a> {
     pub(super) bytecode: &'a Bytecode,
@@ -21,34 +24,36 @@ pub(super) struct ErrorUnwind<'a> {
     pub(super) observations: &'a mut VmObservations,
 }
 
+struct BindingRetry {
+    boundary: u64,
+    patterns: Arc<[BindingPatternOperand]>,
+    next: usize,
+    body: u32,
+    value: Value,
+    input: Value,
+    environment: Arc<LexicalEnvironment>,
+    prefix: Option<Path>,
+}
+
 impl ErrorUnwind<'_> {
     #[cold]
     pub(super) fn recover(
-        self,
+        mut self,
         mut frames: UserFrames,
         mut continuations: Vec<GeneratorContinuation>,
         mut error: VmError,
     ) -> Option<VmError> {
-        let Self {
-            bytecode,
-            limits,
-            cancellation,
-            stop,
-            pending,
-            observations,
-        } = self;
         while let Some(continuation) = continuations.pop() {
             let path_catch = matches!(&continuation, GeneratorContinuation::PathCatch { .. });
-            match continuation {
+            let retry = match continuation {
                 GeneratorContinuation::OptionalBoundary { boundary }
                     if is_catchable_error(&error) =>
                 {
-                    pending.retain(|task| !task_owned_by_optional(task, boundary));
+                    self.pending
+                        .retain(|task| !task_owned_by_optional(task, boundary));
                     return None;
                 }
-                GeneratorContinuation::IgnoreError if is_catchable_error(&error) => {
-                    return None;
-                }
+                GeneratorContinuation::IgnoreError if is_catchable_error(&error) => return None,
                 GeneratorContinuation::Catch {
                     boundary,
                     node,
@@ -61,19 +66,18 @@ impl ErrorUnwind<'_> {
                     origin,
                     environment,
                 } if is_catchable_error(&error) => {
-                    pending.retain(|task| !task_owned_by_catch(task, boundary));
-                    let Some(node) = node else {
-                        return None;
-                    };
+                    self.pending
+                        .retain(|task| !task_owned_by_catch(task, boundary));
                     let work = GeneratorWork {
-                        node,
+                        node: node?,
                         input: catch_value(&error),
                         origin,
                         environment,
                         frames,
                         continuations,
                     };
-                    pending.push(recovery_task(bytecode, work, path_catch));
+                    self.pending
+                        .push(recovery_task(self.bytecode, work, path_catch));
                     return None;
                 }
                 GeneratorContinuation::BindAlternativeBody {
@@ -84,39 +88,16 @@ impl ErrorUnwind<'_> {
                     value,
                     input,
                     environment,
-                } => {
-                    pending.retain(|task| !task_owned_by_bind_alternative(task, boundary));
-                    if !is_retryable_alternative_error(&error) {
-                        continue;
-                    }
-                    if next >= patterns.len() {
-                        continue;
-                    }
-                    match schedule_bind_alternative(
-                        bytecode,
-                        patterns,
-                        next,
-                        value,
-                        input,
-                        environment,
-                        body,
-                        frames.clone(),
-                        continuations.clone(),
-                        boundary,
-                        pending,
-                        limits,
-                        cancellation,
-                        stop,
-                        observations,
-                        false,
-                        Path::root(),
-                    ) {
-                        Ok(()) => {
-                            return None;
-                        }
-                        Err(next_error) => error = next_error,
-                    }
-                }
+                } => BindingRetry {
+                    boundary,
+                    patterns,
+                    next,
+                    body,
+                    value,
+                    input,
+                    environment,
+                    prefix: None,
+                },
                 GeneratorContinuation::PathBindAlternativeBody {
                     boundary,
                     patterns,
@@ -124,147 +105,115 @@ impl ErrorUnwind<'_> {
                     body,
                     value,
                     input,
-                    prefix,
                     environment,
-                } => {
-                    pending.retain(|task| !task_owned_by_bind_alternative(task, boundary));
-                    if !is_retryable_alternative_error(&error) {
-                        continue;
-                    }
-                    if next >= patterns.len() {
-                        continue;
-                    }
-                    match schedule_bind_alternative(
-                        bytecode,
-                        patterns,
-                        next,
-                        value,
-                        input,
-                        environment,
-                        body,
-                        frames.clone(),
-                        continuations.clone(),
-                        boundary,
-                        pending,
-                        limits,
-                        cancellation,
-                        stop,
-                        observations,
-                        true,
-                        prefix,
-                    ) {
-                        Ok(()) => {
-                            return None;
-                        }
-                        Err(next_error) => error = next_error,
-                    }
+                    prefix,
+                } => BindingRetry {
+                    boundary,
+                    patterns,
+                    next,
+                    body,
+                    value,
+                    input,
+                    environment,
+                    prefix: Some(prefix),
+                },
+                GeneratorContinuation::Label(symbol) if matches!(error, VmError::Break { label } if label == symbol) =>
+                {
+                    self.pending
+                        .retain(|task| !task_owned_by_label(task, symbol));
+                    return None;
                 }
-                GeneratorContinuation::AssignmentUpdateRhs { boundary, .. } => {
-                    pending.retain(|task| !task_owned_by_assignment_boundary(task, boundary));
+                GeneratorContinuation::ReturnUser { frames: caller, .. } => {
+                    frames = caller;
+                    continue;
                 }
-                GeneratorContinuation::PullConsumer { state } => {
-                    pending
-                        .retain(|task| !task_owned_by_pull_consumer(task, state.borrow().boundary));
+                continuation => {
+                    self.release_tasks(&continuation);
+                    continue;
                 }
-                GeneratorContinuation::PathCollect { boundary, .. } => {
-                    pending.retain(|task| !task_owned_by_path_collection(task, boundary));
-                }
-                GeneratorContinuation::SqlInRight { boundary, .. }
-                | GeneratorContinuation::SqlInLeft { boundary, .. }
-                | GeneratorContinuation::SqlIndexRow { boundary, .. }
-                | GeneratorContinuation::SqlIndexKey { boundary, .. }
-                | GeneratorContinuation::SqlJoinIndex { boundary, .. }
-                | GeneratorContinuation::SqlJoinRow { boundary, .. }
-                | GeneratorContinuation::SqlJoinKey { boundary, .. }
-                | GeneratorContinuation::SqlJoinCallback { boundary } => {
-                    pending.retain(|task| !task_owned_by_sql(task, boundary));
-                }
-                GeneratorContinuation::Label(symbol) => {
-                    if matches!(error, VmError::Break { label } if label == symbol) {
-                        pending.retain(|task| !task_owned_by_label(task, symbol));
-                        return None;
-                    }
-                }
-                GeneratorContinuation::ReturnUser { frames: caller, .. } => frames = caller,
-                GeneratorContinuation::AccessField(_)
-                | GeneratorContinuation::Iterate
-                | GeneratorContinuation::Pipe { .. }
-                | GeneratorContinuation::BinaryLeft { .. }
-                | GeneratorContinuation::BinaryRight { .. }
-                | GeneratorContinuation::Unary(_)
-                | GeneratorContinuation::ArrayItem(_)
-                | GeneratorContinuation::ArrayUpdateItem { .. }
-                | GeneratorContinuation::ObjectItem { .. }
-                | GeneratorContinuation::Select { .. }
-                | GeneratorContinuation::HasArgument { .. }
-                | GeneratorContinuation::SortKeyItem(_)
-                | GeneratorContinuation::AlternativeItem(_)
-                | GeneratorContinuation::PredicateItem { .. }
-                | GeneratorContinuation::PredicateCondition { .. }
-                | GeneratorContinuation::PullCount { .. }
-                | GeneratorContinuation::FromStreamItem(_)
-                | GeneratorContinuation::TruncateStreamItem { .. }
-                | GeneratorContinuation::AddItem(_)
-                | GeneratorContinuation::DebugItem
-                | GeneratorContinuation::FromEntries
-                | GeneratorContinuation::Bind { .. }
-                | GeneratorContinuation::BindAlternatives { .. }
-                | GeneratorContinuation::Conditional { .. }
-                | GeneratorContinuation::AccessIndex { .. }
-                | GeneratorContinuation::SliceBase { .. }
-                | GeneratorContinuation::SliceStart { .. }
-                | GeneratorContinuation::SliceEnd { .. }
-                | GeneratorContinuation::ApplyIndex { .. }
-                | GeneratorContinuation::ObjectKey { .. }
-                | GeneratorContinuation::ObjectValue { .. }
-                | GeneratorContinuation::FoldInitial { .. }
-                | GeneratorContinuation::FoldItem { .. }
-                | GeneratorContinuation::FoldUpdate { .. }
-                | GeneratorContinuation::PathField(_)
-                | GeneratorContinuation::PathIndex { .. }
-                | GeneratorContinuation::PathIndexValue { .. }
-                | GeneratorContinuation::PathIterate { .. }
-                | GeneratorContinuation::PathPipe { .. }
-                | GeneratorContinuation::PathJoin(_)
-                | GeneratorContinuation::PathSelect(_)
-                | GeneratorContinuation::PathOrigin
-                | GeneratorContinuation::PathGetPath { .. }
-                | GeneratorContinuation::FreshOrigin
-                | GeneratorContinuation::PathFilter { .. }
-                | GeneratorContinuation::PathFilterResult(_)
-                | GeneratorContinuation::PathConditional { .. }
-                | GeneratorContinuation::PathCatch { .. }
-                | GeneratorContinuation::PathBindAlternatives { .. }
-                | GeneratorContinuation::PathAliases(_)
-                | GeneratorContinuation::PathBind { .. }
-                | GeneratorContinuation::PathBindValue { .. }
-                | GeneratorContinuation::PathSliceBase { .. }
-                | GeneratorContinuation::PathSliceStart { .. }
-                | GeneratorContinuation::PathSliceEnd { .. }
-                | GeneratorContinuation::PathUserReturn { .. }
-                | GeneratorContinuation::PathUserArgument { .. }
-                | GeneratorContinuation::AssignmentPath(_)
-                | GeneratorContinuation::AssignmentRhs(_)
-                | GeneratorContinuation::Interpolate { .. }
-                | GeneratorContinuation::HaltError { .. }
-                | GeneratorContinuation::UserArgument { .. }
-                | GeneratorContinuation::RecurseChild { .. }
-                | GeneratorContinuation::RecurseCondition { .. }
-                | GeneratorContinuation::LoopCondition { .. }
-                | GeneratorContinuation::LoopUpdate { .. }
-                | GeneratorContinuation::RepeatItem
-                | GeneratorContinuation::LimitCount { .. }
-                | GeneratorContinuation::LimitItem { .. }
-                | GeneratorContinuation::BuiltinArguments { .. }
-                | GeneratorContinuation::RegexArguments { .. }
-                | GeneratorContinuation::RegexReplacementItem { .. }
-                | GeneratorContinuation::Raise
-                | GeneratorContinuation::OptionalBoundary { .. }
-                | GeneratorContinuation::IgnoreError
-                | GeneratorContinuation::Catch { .. } => {}
+            };
+            match self.retry_binding(retry, &frames, &continuations, &error) {
+                Ok(true) => return None,
+                Ok(false) => {}
+                Err(next_error) => error = next_error,
             }
         }
         Some(error)
+    }
+
+    fn retry_binding(
+        &mut self,
+        retry: BindingRetry,
+        frames: &UserFrames,
+        continuations: &[GeneratorContinuation],
+        error: &VmError,
+    ) -> Result<bool, VmError> {
+        let BindingRetry {
+            boundary,
+            patterns,
+            next,
+            body,
+            value,
+            input,
+            environment,
+            prefix,
+        } = retry;
+        self.pending
+            .retain(|task| !task_owned_by_bind_alternative(task, boundary));
+        if !is_retryable_alternative_error(error) || next >= patterns.len() {
+            return Ok(false);
+        }
+        let path_mode = prefix.is_some();
+        schedule_bind_alternative(
+            self.bytecode,
+            patterns,
+            next,
+            value,
+            input,
+            environment,
+            body,
+            Arc::clone(frames),
+            continuations.to_vec(),
+            boundary,
+            self.pending,
+            self.limits,
+            self.cancellation,
+            self.stop,
+            self.observations,
+            path_mode,
+            prefix.unwrap_or_else(Path::root),
+        )?;
+        Ok(true)
+    }
+
+    fn release_tasks(&mut self, continuation: &GeneratorContinuation) {
+        match *continuation {
+            GeneratorContinuation::AssignmentUpdateRhs { boundary, .. } => {
+                self.pending
+                    .retain(|task| !task_owned_by_assignment_boundary(task, boundary));
+            }
+            GeneratorContinuation::PullConsumer { ref state } => {
+                self.pending
+                    .retain(|task| !task_owned_by_pull_consumer(task, state.borrow().boundary));
+            }
+            GeneratorContinuation::PathCollect { boundary, .. } => {
+                self.pending
+                    .retain(|task| !task_owned_by_path_collection(task, boundary));
+            }
+            GeneratorContinuation::SqlInRight { boundary, .. }
+            | GeneratorContinuation::SqlInLeft { boundary, .. }
+            | GeneratorContinuation::SqlIndexRow { boundary, .. }
+            | GeneratorContinuation::SqlIndexKey { boundary, .. }
+            | GeneratorContinuation::SqlJoinIndex { boundary, .. }
+            | GeneratorContinuation::SqlJoinRow { boundary, .. }
+            | GeneratorContinuation::SqlJoinKey { boundary, .. }
+            | GeneratorContinuation::SqlJoinCallback { boundary } => {
+                self.pending
+                    .retain(|task| !task_owned_by_sql(task, boundary));
+            }
+            // Other continuations own no work that must be cancelled here.
+            _ => {}
+        }
     }
 }
 
