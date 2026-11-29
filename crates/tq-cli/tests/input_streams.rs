@@ -761,6 +761,41 @@ fn proxy_on_error_unbuffered_output_failure_tears_down_the_proxy_handoff() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("output-bytes"));
 }
 
+#[cfg(unix)]
+#[test]
+fn unbuffered_output_failure_skips_unrequested_input_files() {
+    let directory = tempdir().unwrap();
+    let pipe = directory.path().join("waiting.json");
+    let valid = directory.path().join("valid.json");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(&valid, b"1\n123\n").unwrap();
+    let pipe = pipe.to_str().unwrap();
+    for arguments in [
+        &["1, 123, inputs", pipe][..],
+        &["inputs", valid.to_str().unwrap(), pipe][..],
+    ] {
+        let mut args = vec![
+            "-n",
+            "--unbuffered",
+            "-ijson",
+            "-ojsonl",
+            "--max-output-bytes",
+            "2",
+        ];
+        args.extend_from_slice(arguments);
+        let output = tq_bounded(&args, b"");
+        assert_eq!(output.code, 5);
+        assert_eq!(output.stdout, b"1\n");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("output-bytes"));
+    }
+}
+
 #[test]
 fn json_whitespace_streams_work_with_strict_and_automatic_detection() {
     let input = b"{\"a\":1} \n\t {\"a\":2}\n";

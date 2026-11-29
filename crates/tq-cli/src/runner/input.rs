@@ -509,26 +509,29 @@ fn produce_remaining_inputs_inner<R: Read>(
         options.files.clone()
     };
     for path in files {
+        // Opening a named pipe can block even before the decoder reads from it.
+        if !pending_request && requests.recv().is_err() {
+            return Ok(());
+        }
+        let format = selected_input_format(options, &path);
         if path == Path::new("-") {
             pending_request = produce_remaining_reader(
                 options,
-                selected_input_format(options, &path),
+                format,
                 &mut *stdin,
                 "<stdin>",
                 requests,
                 sender,
-                pending_request,
             )?;
         } else {
             let identity = path.display().to_string();
             pending_request = produce_remaining_reader(
                 options,
-                selected_input_format(options, &path),
+                format,
                 open_path(&path)?,
                 &identity,
                 requests,
                 sender,
-                pending_request,
             )?;
         }
     }
@@ -542,18 +545,9 @@ fn produce_remaining_reader<R: Read>(
     identity: &str,
     requests: &Receiver<()>,
     sender: &SyncSender<RemainingInputMessage>,
-    pending_request: bool,
 ) -> Result<bool, RunError> {
     let reader = LimitedReader::new(reader, options.limits.input_bytes, identity);
     if requested == InputFormat::Auto {
-        let pending_request = if pending_request {
-            true
-        } else {
-            if requests.recv().is_err() {
-                return Ok(false);
-            }
-            true
-        };
         let (report, replay) = probe_reader(reader, options.limits.lookahead_bytes)?;
         return produce_committed_remaining_reader(
             options,
@@ -562,18 +556,9 @@ fn produce_remaining_reader<R: Read>(
             identity,
             requests,
             sender,
-            pending_request,
         );
     }
-    produce_committed_remaining_reader(
-        options,
-        requested,
-        reader,
-        identity,
-        requests,
-        sender,
-        pending_request,
-    )
+    produce_committed_remaining_reader(options, requested, reader, identity, requests, sender)
 }
 
 fn produce_committed_remaining_reader<R: Read>(
@@ -583,13 +568,9 @@ fn produce_committed_remaining_reader<R: Read>(
     identity: &str,
     requests: &Receiver<()>,
     sender: &SyncSender<RemainingInputMessage>,
-    mut pending_request: bool,
 ) -> Result<bool, RunError> {
     let format = requested;
     if options.stream {
-        if !pending_request && requests.recv().is_err() {
-            return Ok(false);
-        }
         let mut index = 0_u64;
         return project_committed_input(options, format, reader, identity, &mut |input| {
             let message = match input {
@@ -616,6 +597,7 @@ fn produce_committed_remaining_reader<R: Read>(
             InputRepresentation::Documents,
         )?;
     let mut source = selection.open(reader, identity);
+    let mut pending_request = true;
     loop {
         if !pending_request {
             if requests.recv().is_err() {
