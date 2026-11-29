@@ -2,7 +2,7 @@
 type: Guide
 title: "Contributing to tq"
 description: "Contributor setup, validation, and development requirements."
-generated: { by: codex/gpt-6-astra, at: 2026-09-26T00:21:30Z }
+generated: { by: codex/gpt-6.2-sol, at: 2026-11-29T07:48:04Z }
 ---
 
 # Contributing to tq
@@ -10,8 +10,8 @@ generated: { by: codex/gpt-6-astra, at: 2026-09-26T00:21:30Z }
 The workspace requires Rust 1.95 or newer. Development and default CI checks use
 Rust 1.99.0, pinned in `rust-toolchain.toml` to reproduce the reviewed release
 binaries. A separate CI check verifies the minimum supported Rust 1.95.0.
-Run `rustup toolchain install 1.99.0` before preflight checks, and ensure the
-rustup shims take precedence over standalone Rust installations in your `PATH`.
+Run `rustup toolchain install 1.99.0` before preflight checks. The preflight
+resolves the pinned toolchain through rustup and prepends its bin directory.
 Run all commands below from the repository root.
 
 Run the repository preflight before submitting a change:
@@ -66,7 +66,8 @@ crashes, timeouts, signals, and malformed output.
 
 For in-process Criterion attribution, see
 [event-stream microbenchmarks](tests/event-stream-microbenchmarks.md).
-The full preflight compiles these optimized targets and runs their correctness smoke path.
+Run `./scripts/microbench-smoke.sh` for the optimized correctness smoke when
+changing these targets or their instrumented code paths.
 
 The runner times a benchmark row only after its output passes the semantic
 correctness check. It generates JSON, YAML, and TOON before timing, and each

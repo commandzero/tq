@@ -46,6 +46,7 @@ jobs:
           toolchain_bin=$(dirname "$(rustup which --toolchain "$toolchain" cargo)")
           export PATH="$toolchain_bin:$PATH"
           echo "$toolchain_bin" >> "$GITHUB_PATH"
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
           rustc -vV
           cargo install okf --version "$OKF_VERSION" --locked
           npm install --global "@fission-ai/openspec@$OPENSPEC_VERSION"

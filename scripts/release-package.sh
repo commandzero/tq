@@ -2,8 +2,8 @@
 # Build and verify one native archive. This command never publishes artifacts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-RUSTUP_TOOLCHAIN=$(awk -F '"' '/^channel =/ {print $2}' rust-toolchain.toml)
-export RUSTUP_TOOLCHAIN
+source scripts/toolchain-select.sh
+toolchain_select --default
 tag=${1:?Usage: release-package.sh vVERSION}
 version=${tag#v}
 version_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
@@ -73,7 +73,7 @@ cleanup() {
 }
 trap cleanup EXIT
 cp "target/$host/release/tq" "$stage/tq"
-cp LICENSE "$stage/LICENSE"
+cp LICENCE.md "$stage/LICENSE"
 {
     printf 'tag: %s\ncommit: %s\ntarget: %s\nfeatures: default\n' "$tag" "$commit" "$host"
     printf 'source_date_epoch: %s\n' "$SOURCE_DATE_EPOCH"

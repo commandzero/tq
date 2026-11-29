@@ -249,11 +249,13 @@ fn supervise_child_until_deadline(
     let mut known = HashMap::new();
     let interruption = loop {
         let now = Instant::now();
+        // After observing cancellation, discover descendants before signalling
+        // the coordinator and potentially losing their parent links.
+        let signal = interrupt.load(Ordering::Relaxed) || terminate.load(Ordering::Relaxed);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Ok(snapshot) = process_snapshot() {
             track_descendants(root, &snapshot, &mut known);
         }
-        let signal = interrupt.load(Ordering::Relaxed) || terminate.load(Ordering::Relaxed);
         let expired = Instant::now() >= work_deadline || epoch_millis()? >= absolute;
         if child_exited(root)? || expired || signal {
             break (expired, signal);

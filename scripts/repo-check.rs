@@ -1064,11 +1064,16 @@ mod tests {
             "openspec-check.sh",
             "repo-check.sh",
             "repo-check.rs",
+            "toolchain-select.sh",
             "tools-versions.sh",
         ] {
             let body = fs::read_to_string(Path::new("scripts").join(script)).unwrap();
             repo.write(&format!("scripts/{script}"), &body);
         }
+        repo.write(
+            "rust-toolchain.toml",
+            &fs::read_to_string("rust-toolchain.toml").unwrap(),
+        );
         use std::os::unix::fs::PermissionsExt;
         for script in ["openspec-check.sh", "repo-check.sh"] {
             fs::set_permissions(

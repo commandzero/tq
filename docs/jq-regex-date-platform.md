@@ -2,7 +2,7 @@
 type: Report
 title: jq regex, date, and platform compatibility
 description: Safe-library behavior, resource limits, and ambient capability controls.
-
+generated: { by: codex/gpt-6.2-sol, at: 2026-11-29T07:48:04Z }
 ---
 
 # jq regex, date, and platform compatibility

@@ -40,7 +40,10 @@ jobs:
           source scripts/tools-versions.sh
           toolchain=$(awk -F '"' '/^channel =/ {print $2}' rust-toolchain.toml)
           rustup toolchain install "$toolchain" --profile minimal --component clippy --component rustfmt
-          rustup show active-toolchain
+          source scripts/toolchain-select.sh
+          toolchain_select "$toolchain"
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+          rustc --version
           export PATH="$PWD/target/tools/bin:$PATH"
           echo "$PWD/target/tools/bin" >> "$GITHUB_PATH"
           if ! command -v okf || [[ $(okf --version) != "okf $OKF_VERSION" && $(okf --version) != "okf $OKF_VERSION "* ]]; then
@@ -53,11 +56,13 @@ jobs:
       - name: Select checks
         id: scope
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           mode=code
-          if [[ -n "$BASE_SHA" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] ||
+             { [[ "$GITHUB_EVENT_NAME" == push && -n "$BASE_SHA" ]] &&
+               git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA" 2>/dev/null; }; then
             mode=$(./scripts/repo-check.sh scope "$BASE_SHA" "$HEAD_SHA")
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
@@ -80,4 +85,7 @@ jobs:
         if: steps.scope.outputs.mode != 'docs'
         run: |
           rustup toolchain install 1.95.0 --profile minimal
-          rustup run 1.95.0 cargo check --workspace --all-targets --locked
+          source scripts/toolchain-select.sh
+          toolchain_select 1.95.0
+          rustc --version
+          cargo check --workspace --all-targets --locked
