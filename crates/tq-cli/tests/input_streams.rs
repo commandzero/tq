@@ -870,6 +870,62 @@ fn strict_json_stream_errors_after_preserving_prior_output() {
 }
 
 #[test]
+fn event_plan_reports_input_vm_and_output_failures() {
+    let directory = tempdir().unwrap();
+    for (outcome, extra_args, input, stdout, results) in [
+        (
+            "input-error",
+            &["-ojson", "-c", "."][..],
+            &b"[1,"[..],
+            &b"[[0],1]\n"[..],
+            1,
+        ),
+        (
+            "resource-limit",
+            &["-ojson", "--max-vm-steps", "1", "range(0; 2)"][..],
+            &b"[1]"[..],
+            &b""[..],
+            0,
+        ),
+        (
+            "output-error",
+            &["-ojson", r#"error("event failure")"#][..],
+            &b"[1]"[..],
+            &b""[..],
+            0,
+        ),
+        (
+            "output-error",
+            &["-otoon", "--unframed", "empty"][..],
+            &b"[1]"[..],
+            &b""[..],
+            0,
+        ),
+    ] {
+        let path = directory.path().join("report.json");
+        let mut args = vec![
+            "--stream",
+            "-ijson",
+            "--report-file",
+            path.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra_args);
+        let output = tq(&args, input);
+        assert_eq!(output.code, 5, "{extra_args:?}");
+        assert_eq!(output.stdout, stdout, "{extra_args:?}");
+
+        let report: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(report["execution"]["plan"], "events");
+        assert_eq!(report["execution"]["resource_outcome"], outcome);
+
+        assert_eq!(report["results"], results);
+        assert_eq!(report["output_bytes"], stdout.len());
+        assert!(report["observations"][0]["steps"].as_u64().unwrap() > 0);
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn stream_errors_enable_streaming_and_preserve_error_event_order() {
     let output = tq(
         &["--stream-errors", "-ijson", "-ojson", "-c", "."],

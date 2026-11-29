@@ -10,6 +10,7 @@ use super::input::{
 use super::output::ResultOutput;
 use super::reports::{ReportExecution, write_report};
 use super::test_file::RunTestCaptureHandle;
+use super::transcode::resource_outcome;
 use super::{
     INPUT_BUFFER_BYTES, JSON5_STREAM_UNSUPPORTED, RunError, cancellation, flush_vm_effects,
     merge_observations, vm_limits,
@@ -55,30 +56,21 @@ pub(super) fn run_event_filter<R: Read, W: Write, E: Write>(
     } else {
         options.files.clone()
     };
-    for path in files {
-        if cancellation().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-            return Err(RunError::Interrupted);
+    let execution = (|| {
+        for path in files {
+            if cancellation().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(RunError::Interrupted);
+            }
+            let format = selected_input_format(options, &path);
+            if path == Path::new("-") {
+                stream_reader(options, format, &mut *stdin, "<stdin>", &mut executor)?;
+            } else {
+                let identity = path.display().to_string();
+                stream_reader(options, format, open_path(&path)?, &identity, &mut executor)?;
+            }
         }
-        if path == Path::new("-") {
-            stream_reader(
-                options,
-                selected_input_format(options, &path),
-                &mut *stdin,
-                "<stdin>",
-                &mut executor,
-            )?;
-        } else {
-            let identity = path.display().to_string();
-            stream_reader(
-                options,
-                selected_input_format(options, &path),
-                open_path(&path)?,
-                &identity,
-                &mut executor,
-            )?;
-        }
-    }
-    executor.output.finish()?;
+        executor.output.finish()
+    })();
     if let Some(path) = &options.report_file {
         write_report(
             path,
@@ -90,10 +82,13 @@ pub(super) fn run_event_filter<R: Read, W: Write, E: Write>(
             ReportExecution {
                 analysis,
                 retention: RetentionObservations::default(),
-                resource_outcome: "success",
+                resource_outcome: execution
+                    .as_ref()
+                    .map_or_else(|error| resource_outcome(error), |()| "success"),
             },
         )?;
     }
+    execution?;
     Ok(executor
         .output
         .exit_status(options.exit_status, executor.last.as_ref()))
@@ -582,6 +577,7 @@ impl<W: Write, E: Write> StreamExecutor<'_, W, E> {
             self.results = self.results.saturating_add(1);
             true
         });
+        merge_observations(&mut self.observations, vm.observations());
         flush_vm_effects(&vm, self.stderr)?;
         if let Some(error) = output_error {
             return Err(error);
@@ -593,7 +589,6 @@ impl<W: Write, E: Write> StreamExecutor<'_, W, E> {
             }
             self.trace_remaining = self.trace_remaining.saturating_sub(vm.trace().len());
         }
-        merge_observations(&mut self.observations, vm.observations());
         Ok(())
     }
 }
