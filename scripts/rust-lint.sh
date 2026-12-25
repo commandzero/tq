@@ -24,6 +24,10 @@ rust_lint() {
 }
 
 rust_lint --locked --all-features
-rust_lint --locked --all-features --manifest-path tests/compatibility/probes/dependencies/Cargo.toml
+# Cargo launched at the workspace root skips the probe's nested config.
+# Keep generated JSON outside the fixture tree checked by fixture_storage.
+target_root=${CARGO_TARGET_DIR:-target}
+rust_lint --locked --all-features --target-dir "$target_root/dependency-probes" \
+  --manifest-path tests/compatibility/probes/dependencies/Cargo.toml
 # The fuzz workspace intentionally ignores its independently resolved lockfile.
-rust_lint --all-features --manifest-path tests/fuzz/Cargo.toml
+rust_lint --all-features --target-dir "$target_root/fuzz" --manifest-path tests/fuzz/Cargo.toml
