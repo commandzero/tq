@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Bounded CLI main-stack regressions for literal comma trees.
 
 use std::{
@@ -26,7 +28,9 @@ fn assert_query_output(query: &str, expected: &[u8]) {
         .expect("query stdin")
         .write_all(b"null\n")
         .expect("write query input");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(5))
+        .expect("test timeout fits the monotonic clock");
     loop {
         if child.try_wait().expect("query status").is_some() {
             break;
@@ -47,7 +51,7 @@ fn assert_query_output(query: &str, expected: &[u8]) {
         String::from_utf8_lossy(&output.stderr),
     );
     assert_eq!(output.stdout, expected);
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]

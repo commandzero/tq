@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM compatibility checks for safe math and non-finite behavior.
 
 use tq_core::{ResolveOptions, Value, Vm, VmLimits, analyze, parse, resolve};
@@ -193,7 +195,7 @@ fn explicit_math_arguments_preserve_generator_cartesian_order() {
     assert!(later_error.to_string().contains("later"));
     assert_eq!(
         evaluate("pow(error(\"first\"); empty)", "null"),
-        [] as [tq_core::Value; 0]
+        <[tq_core::Value; 0]>::default()
     );
 }
 

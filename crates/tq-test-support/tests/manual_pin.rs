@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Frozen source and reference identities reject unreviewed corpus drift.
 
 use std::path::Path;
@@ -128,7 +130,7 @@ fn linux_reference_uses_the_reviewed_static_official_release() {
     );
     assert_eq!(
         reference.runtime_libraries,
-        [] as [tq_test_support::corpus::ArtifactIdentity; 0]
+        <[tq_test_support::corpus::ArtifactIdentity; 0]>::default()
     );
 }
 
@@ -156,7 +158,7 @@ fn windows_reference_uses_the_reviewed_static_official_release() {
     );
     assert_eq!(
         reference.runtime_libraries,
-        [] as [tq_test_support::corpus::ArtifactIdentity; 0]
+        <[tq_test_support::corpus::ArtifactIdentity; 0]>::default()
     );
 }
 

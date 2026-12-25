@@ -120,13 +120,17 @@ pub fn supervise_command_with_report(
     let work = inherited
         .map_or(budget, |remaining| remaining.min(budget))
         .min(Duration::from_secs(QUICK_WORK_BUDGET_SECONDS));
-    let work_deadline = started + work;
+    let work_deadline = started
+        .checked_add(work)
+        .ok_or_else(|| io::Error::other("quick deadline overflow"))?;
     let cleanup = DEFAULT_CLEANUP.min(if work < Duration::from_secs(5) {
         Duration::from_secs(1)
     } else {
         DEFAULT_CLEANUP
     });
-    let hard_deadline = work_deadline + cleanup;
+    let hard_deadline = work_deadline
+        .checked_add(cleanup)
+        .ok_or_else(|| io::Error::other("quick deadline overflow"))?;
     let absolute = epoch_millis()?
         .checked_add(work.as_millis())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "quick deadline overflow"))?;
@@ -278,7 +282,10 @@ fn supervise_child_until_deadline(
         );
     }
     let force_at = if interrupted && !timed_out {
-        (Instant::now() + DEFAULT_CLEANUP).min(hard_deadline)
+        (Instant::now()
+            .checked_add(DEFAULT_CLEANUP)
+            .ok_or_else(|| io::Error::other("quick deadline overflow"))?)
+        .min(hard_deadline)
     } else {
         hard_deadline
     }
@@ -300,7 +307,10 @@ fn supervise_child_until_deadline(
     // handles workers which started separate process groups.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     signal_owned_groups(root, &known, Signal::SIGTERM);
-    let grace = (Instant::now() + TERM_GRACE).min(hard_deadline);
+    let grace = (Instant::now()
+        .checked_add(TERM_GRACE)
+        .ok_or_else(|| io::Error::other("quick deadline overflow"))?)
+    .min(hard_deadline);
     while Instant::now() < grace {
         std::thread::sleep(POLL.min(grace.saturating_duration_since(Instant::now())));
     }
@@ -329,6 +339,10 @@ fn supervise_child_until_deadline(
                 #[cfg(unix)]
                 {
                     use std::os::unix::process::ExitStatusExt as _;
+                    #[allow(
+                        clippy::arithmetic_side_effects,
+                        reason = "Unix wait status encodes a terminating signal in seven bits, so adding 128 fits i32."
+                    )]
                     status.signal().map_or(1, |signal| 128 + signal)
                 }
                 #[cfg(not(unix))]

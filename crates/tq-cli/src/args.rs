@@ -992,16 +992,15 @@ where
         }
     }
 
-    if inline_filter.is_some() && filter_file.is_some() {
-        return Err(CliError::Usage(
-            "positional FILTER conflicts with --from-file".to_owned(),
-        ));
-    }
     let filter = match (inline_filter, filter_file) {
         (Some(filter), None) => FilterSource::Inline(filter),
         (None, Some(path)) => FilterSource::File(path),
         (None, None) => FilterSource::Inline(".".to_owned()),
-        (Some(_), Some(_)) => unreachable!("checked above"),
+        (Some(_), Some(_)) => {
+            return Err(CliError::Usage(
+                "positional FILTER conflicts with --from-file".to_owned(),
+            ));
+        }
     };
     if json_sequence {
         if !matches!(
@@ -1198,7 +1197,8 @@ fn expand_short_options(tokens: Vec<String>) -> Result<Vec<String>, CliError> {
             expanded.push(token);
             continue;
         }
-        let mut characters = token[1..].char_indices().peekable();
+        let options = token.split_at(1).1;
+        let mut characters = options.char_indices().peekable();
         if characters.peek().is_none() {
             expanded.push(token);
             continue;
@@ -1212,9 +1212,11 @@ fn expand_short_options(tokens: Vec<String>) -> Result<Vec<String>, CliError> {
             };
             expanded.push(format!("-{short}"));
             if spec.value {
-                let value_start = offset + short.len_utf8();
-                if value_start < token.len() - 1 {
-                    expanded.push(token[1 + value_start..].to_owned());
+                let value_start = offset
+                    .checked_add(short.len_utf8())
+                    .ok_or_else(|| CliError::Unsupported(token.clone()))?;
+                if value_start < options.len() {
+                    expanded.push(options.split_at(value_start).1.to_owned());
                 }
                 break;
             }
@@ -1320,7 +1322,7 @@ mod tests {
             panic!("run command")
         };
         assert_eq!(run.filter, FilterSource::Inline(".".to_owned()));
-        assert_eq!(run.files, [] as [std::path::PathBuf; 0]);
+        assert_eq!(run.files, <[std::path::PathBuf; 0]>::default());
     }
 
     #[test]
@@ -1579,9 +1581,14 @@ mod tests {
         assert_eq!(limits.preparation_memory_bytes, usize::MAX / 8);
         assert_eq!(limits.hybrid_in_flight_bytes, usize::MAX / 32);
         assert_eq!(limits.decode_in_flight_bytes, usize::MAX / 32);
-        let aggregate = limits.preparation_memory_bytes as u128
-            + limits.hybrid_in_flight_bytes as u128
-            + limits.decode_in_flight_bytes as u128;
+        let aggregate = [
+            limits.preparation_memory_bytes,
+            limits.hybrid_in_flight_bytes,
+            limits.decode_in_flight_bytes,
+        ]
+        .into_iter()
+        .map(|n| u128::from(crate::byte_count(n)))
+        .sum::<u128>();
         assert!(aggregate <= u128::from(u64::MAX) * 3 / 16);
     }
 

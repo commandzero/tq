@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM coverage for pull-driven and stream-consuming built-ins.
 
 use std::fmt::Write;

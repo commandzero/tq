@@ -4,8 +4,6 @@ use tq_core::presentation::{ColorPalette, ColorRole, write_span};
 
 use crate::writer::{ScalarContext, WriterConfig, WriterError};
 
-const HEX: &[u8; 16] = b"0123456789abcdef";
-
 #[derive(Clone, Copy)]
 pub(crate) struct ScalarRenderOptions<'a> {
     pub(crate) tag: u8,
@@ -71,6 +69,8 @@ pub(crate) fn write_scalar_range<R: Read, W: Write>(
     Ok(())
 }
 
+const ESCAPED_CAPACITY: usize = 256;
+
 fn write_escaped_string<R: Read, W: Write>(
     reader: &mut R,
     scratch: &mut [u8],
@@ -81,13 +81,13 @@ fn write_escaped_string<R: Read, W: Write>(
     let mut remaining = length;
     let mut carry = [0_u8; 4];
     let mut carry_len = 0;
-    let mut escaped_content = [0_u8; 256];
+    let mut escaped_content = [0_u8; ESCAPED_CAPACITY];
     let mut escaped_content_len = 0;
     while remaining != 0 {
         let capacity = scratch
             .len()
             .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-        let count = reader.read(&mut scratch[..capacity])?;
+        let count = reader.read(scratch.split_at_mut(capacity).0)?;
         if count == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
@@ -95,15 +95,23 @@ fn write_escaped_string<R: Read, W: Write>(
             )
             .into());
         }
-        remaining -=
-            u64::try_from(count).map_err(|_| invalid_data("scalar read length overflow"))?;
-        for byte in &scratch[..count] {
+        remaining = remaining
+            .checked_sub(crate::byte_count(count))
+            .ok_or_else(|| invalid_data("invalid scalar read length"))?;
+        for byte in scratch.split_at(count).0 {
             if carry_len == carry.len() {
                 return Err(invalid_data("invalid UTF-8 scalar range"));
             }
-            carry[carry_len] = *byte;
-            carry_len += 1;
-            match utf8_width(&carry[..carry_len]) {
+            #[allow(
+                clippy::indexing_slicing,
+                clippy::arithmetic_side_effects,
+                reason = "The carry length was just checked against the four-byte UTF-8 buffer."
+            )]
+            {
+                carry[carry_len] = *byte;
+                carry_len += 1;
+            }
+            match utf8_width(carry.split_at(carry_len).0) {
                 Some(0) => return Err(invalid_data("invalid UTF-8 scalar range")),
                 Some(width) if width == carry_len => {
                     append_character(
@@ -112,12 +120,12 @@ fn write_escaped_string<R: Read, W: Write>(
                         &mut escaped_content,
                         &mut escaped_content_len,
                     )?;
-                    if escaped_content_len > escaped_content.len() - 8 {
+                    if escaped_content_len > ESCAPED_CAPACITY - 8 {
                         write_span(
                             output,
                             palette,
                             ColorRole::String,
-                            &escaped_content[..escaped_content_len],
+                            escaped_content.split_at(escaped_content_len).0,
                         )?;
                         escaped_content_len = 0;
                     }
@@ -134,7 +142,7 @@ fn write_escaped_string<R: Read, W: Write>(
             output,
             palette,
             ColorRole::String,
-            &escaped_content[..escaped_content_len],
+            escaped_content.split_at(escaped_content_len).0,
         )?;
     }
     Ok(())
@@ -163,7 +171,7 @@ fn copy_utf8_range<R: Read, W: Write>(
         let capacity = scratch
             .len()
             .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-        let count = reader.read(&mut scratch[..capacity])?;
+        let count = reader.read(scratch.split_at_mut(capacity).0)?;
         if count == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
@@ -171,18 +179,26 @@ fn copy_utf8_range<R: Read, W: Write>(
             )
             .into());
         }
-        remaining -=
-            u64::try_from(count).map_err(|_| invalid_data("scalar read length overflow"))?;
+        remaining = remaining
+            .checked_sub(crate::byte_count(count))
+            .ok_or_else(|| invalid_data("invalid scalar read length"))?;
         let mut start = 0;
         if carry_len != 0 {
             while start < count {
-                carry[carry_len] = scratch[start];
-                carry_len += 1;
-                start += 1;
-                match utf8_width(&carry[..carry_len]) {
+                #[allow(
+                    clippy::indexing_slicing,
+                    clippy::arithmetic_side_effects,
+                    reason = "An incomplete UTF-8 prefix has at most three bytes and start is below count."
+                )]
+                {
+                    carry[carry_len] = scratch[start];
+                    carry_len += 1;
+                    start += 1;
+                }
+                match utf8_width(carry.split_at(carry_len).0) {
                     Some(0) => return Err(invalid_data("invalid UTF-8 scalar range")),
                     Some(width) if width == carry_len => {
-                        write_span(output, palette, role, &carry[..carry_len])?;
+                        write_span(output, palette, role, carry.split_at(carry_len).0)?;
                         carry_len = 0;
                         break;
                     }
@@ -193,7 +209,7 @@ fn copy_utf8_range<R: Read, W: Write>(
                 continue;
             }
         }
-        let bytes = &scratch[start..count];
+        let bytes = scratch.split_at(count).0.split_at(start).1;
         match std::str::from_utf8(bytes) {
             Ok(_) => write_span(output, palette, role, bytes)?,
             Err(error) if error.error_len().is_some() => {
@@ -202,7 +218,7 @@ fn copy_utf8_range<R: Read, W: Write>(
             Err(error) => {
                 let (complete, partial) = bytes.split_at(error.valid_up_to());
                 write_span(output, palette, role, complete)?;
-                carry[..partial.len()].copy_from_slice(partial);
+                carry.split_at_mut(partial.len()).0.copy_from_slice(partial);
                 carry_len = partial.len();
             }
         }
@@ -230,7 +246,7 @@ fn copy_range<R: Read, W: Write>(
         let capacity = scratch
             .len()
             .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-        let count = reader.read(&mut scratch[..capacity])?;
+        let count = reader.read(scratch.split_at_mut(capacity).0)?;
         if count == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
@@ -238,9 +254,10 @@ fn copy_range<R: Read, W: Write>(
             )
             .into());
         }
-        write_span(output, palette, role, &scratch[..count])?;
-        remaining -=
-            u64::try_from(count).map_err(|_| invalid_data("scalar read length overflow"))?;
+        write_span(output, palette, role, scratch.split_at(count).0)?;
+        remaining = remaining
+            .checked_sub(crate::byte_count(count))
+            .ok_or_else(|| invalid_data("invalid scalar read length"))?;
     }
     Ok(())
 }
@@ -268,13 +285,16 @@ fn utf8_width(bytes: &[u8]) -> Option<usize> {
 fn append_character(
     bytes: [u8; 4],
     length: &mut usize,
-    output: &mut [u8; 256],
+    output: &mut [u8; ESCAPED_CAPACITY],
     output_len: &mut usize,
 ) -> Result<(), WriterError> {
-    let text = std::str::from_utf8(&bytes[..*length])
+    let text = std::str::from_utf8(bytes.split_at(*length).0)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    let character = text.chars().next().expect("nonempty character");
-    let mut escaped = [0_u8; 6];
+    let character = text
+        .chars()
+        .next()
+        .ok_or_else(|| invalid_data("empty character"))?;
+    let escaped;
     let value: &[u8] = match character {
         '"' => b"\\\"",
         '\\' => b"\\\\",
@@ -282,18 +302,19 @@ fn append_character(
         '\r' => b"\\r",
         '\t' => b"\\t",
         character if character <= '\u{001f}' => {
-            let code = character as u32;
-            escaped[..2].copy_from_slice(b"\\u");
-            escaped[2] = HEX[((code >> 12) & 15) as usize];
-            escaped[3] = HEX[((code >> 8) & 15) as usize];
-            escaped[4] = HEX[((code >> 4) & 15) as usize];
-            escaped[5] = HEX[(code & 15) as usize];
+            escaped = crate::control_escape(character);
             &escaped
         }
-        _ => &bytes[..*length],
+        _ => bytes.split_at(*length).0,
     };
-    output[*output_len..*output_len + value.len()].copy_from_slice(value);
-    *output_len += value.len();
+    let end = output_len
+        .checked_add(value.len())
+        .ok_or_else(|| invalid_data("escape length overflow"))?;
+    output
+        .get_mut(*output_len..end)
+        .ok_or_else(|| invalid_data("escape buffer full"))?
+        .copy_from_slice(value);
+    *output_len = end;
     *length = 0;
     Ok(())
 }
@@ -314,7 +335,7 @@ mod tests {
             &mut output,
             ScalarRenderOptions {
                 tag: 1,
-                length: value.len() as u64,
+                length: crate::byte_count(value.len()),
                 quote_mask: 8,
                 config: WriterConfig::default(),
                 context: ScalarContext::Array,
@@ -323,6 +344,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, "\"λ🦀\\u0001\\\"\"".as_bytes());
+    }
+
+    #[test]
+    fn escaped_controls_cross_buffer_boundaries_without_splitting_unicode() {
+        let value = "🦀\u{001f}\u{0000}\\\"".repeat(64);
+        let mut output = Vec::new();
+        write_scalar_range(
+            &mut value.as_bytes(),
+            &mut [0; 3],
+            &mut output,
+            ScalarRenderOptions {
+                tag: 1,
+                length: crate::byte_count(value.len()),
+                quote_mask: 8,
+                config: WriterConfig::default(),
+                context: ScalarContext::Array,
+                palette: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(output, serde_json::to_vec(&value).unwrap());
     }
 
     #[test]
@@ -372,7 +414,7 @@ mod tests {
                 &mut output,
                 ScalarRenderOptions {
                     tag: 1,
-                    length: text.len() as u64,
+                    length: crate::byte_count(text.len()),
                     quote_mask: 0,
                     config: WriterConfig::default(),
                     context: ScalarContext::Array,
@@ -401,7 +443,7 @@ mod tests {
                     &mut Vec::new(),
                     ScalarRenderOptions {
                         tag: 1,
-                        length: bytes.len() as u64,
+                        length: crate::byte_count(bytes.len()),
                         quote_mask: mask,
                         config: WriterConfig::default(),
                         context: ScalarContext::Root,
@@ -417,6 +459,10 @@ mod tests {
         }
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The test scanner advances across known SGR pairs or single bytes in an allocated fixture."
+    )]
     fn strip_sgr(bytes: &[u8]) -> Vec<u8> {
         let mut plain = Vec::new();
         let mut index = 0;

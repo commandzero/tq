@@ -63,7 +63,7 @@ pub fn sha256(path: &Path) -> Result<String, Box<dyn Error>> {
         if count == 0 {
             break;
         }
-        hasher.update(&buffer[..count]);
+        hasher.update(buffer.get(..count).ok_or("invalid read length")?);
     }
     let mut digest = String::with_capacity(64);
     for byte in hasher.finalize() {
@@ -73,14 +73,12 @@ pub fn sha256(path: &Path) -> Result<String, Box<dyn Error>> {
 }
 
 fn sgr_length(bytes: &[u8]) -> Option<usize> {
-    if !bytes.starts_with(b"\x1b[") {
-        return None;
-    }
-    let parameters = bytes[2..]
+    let tail = bytes.strip_prefix(b"\x1b[")?;
+    let parameters = tail
         .iter()
         .take_while(|b| b.is_ascii_digit() || **b == b';')
         .count();
-    (bytes.get(parameters + 2) == Some(&b'm')).then_some(parameters + 3)
+    (tail.get(parameters) == Some(&b'm')).then(|| parameters.checked_add(3))?
 }
 
 /// Match exact plain content, allowing only additional complete SGR tokens.
@@ -88,24 +86,27 @@ fn sgr_length(bytes: &[u8]) -> Option<usize> {
 /// for part of a generated style. Other escapes remain ordinary content.
 /// Returns whether at least one additional SGR token was observed.
 pub fn check_colored_output(plain: &[u8], colored: &[u8]) -> Result<bool, Box<dyn Error>> {
-    let mut plain_index = 0;
-    let mut color_index = 0;
+    let mut plain = plain;
+    let mut colored = colored;
     let mut added_sgr = false;
-    while color_index < colored.len() {
-        let sgr = sgr_length(&colored[color_index..]);
-        let length = sgr.unwrap_or(1);
-        let token = &colored[color_index..color_index + length];
-        let expected_length = sgr_length(&plain[plain_index..]).unwrap_or(1);
-        if plain.get(plain_index..plain_index + expected_length) == Some(token) {
-            plain_index += expected_length;
+    while !colored.is_empty() {
+        let sgr = sgr_length(colored);
+        let (token, rest) = colored
+            .split_at_checked(sgr.unwrap_or(1))
+            .ok_or("invalid color token")?;
+        colored = rest;
+        let expected_length = sgr_length(plain).unwrap_or(1);
+        if let Some((expected, rest)) = plain.split_at_checked(expected_length)
+            && token == expected
+        {
+            plain = rest;
         } else if sgr.is_some() {
             added_sgr = true;
         } else {
             return Err("colored output changed plain content".into());
         }
-        color_index += length;
     }
-    if plain_index != plain.len() {
+    if !plain.is_empty() {
         return Err("colored output omitted plain content".into());
     }
     Ok(added_sgr)
@@ -133,6 +134,11 @@ fn validate(report: &ColorReport) -> Result<(), Box<dyn Error>> {
     if report.rows.len() != 8 || report.measured_samples == 0 || report.source_bytes == 0 {
         return Err("incomplete color report".into());
     }
+    let first = report
+        .rows
+        .first()
+        .and_then(|r| r.samples.first())
+        .ok_or("missing samples")?;
     let mut seen = BTreeSet::new();
     for row in &report.rows {
         if row.color_present != Some(row.flag == "-C") {
@@ -148,11 +154,12 @@ fn validate(report: &ColorReport) -> Result<(), Box<dyn Error>> {
         {
             return Err("invalid or duplicate color row".into());
         }
+        let reference = row.samples.first().ok_or("missing row samples")?;
         for sample in &row.samples {
             checked_sample(sample)?;
             if sample.rss_provenance.label() != report.preflight
-                || sample.output_bytes != row.samples[0].output_bytes
-                || sample.measurement_protocol != report.rows[0].samples[0].measurement_protocol
+                || sample.output_bytes != reference.output_bytes
+                || sample.measurement_protocol != first.measurement_protocol
             {
                 return Err("inconsistent color sample provenance or output size".into());
             }
@@ -162,6 +169,11 @@ fn validate(report: &ColorReport) -> Result<(), Box<dyn Error>> {
 }
 
 #[allow(clippy::cast_precision_loss)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "Callers pass nonempty sorted samples. For even lengths the midpoint is at least one and both central indices exist."
+)]
 fn median(row: &ColorRow, metric: fn(&MeasuredOutcome) -> f64) -> f64 {
     let mut samples = row.samples.iter().map(metric).collect::<Vec<_>>();
     samples.sort_by(f64::total_cmp);
@@ -230,13 +242,21 @@ fn render(reports: &[ColorReport]) -> Result<String, std::fmt::Error> {
                 .rows
                 .iter()
                 .find(|r| r.case == case && r.flag == "-M")
-                .expect("validated pair");
+                .ok_or(std::fmt::Error)?;
             let color = report
                 .rows
                 .iter()
                 .find(|r| r.case == case && r.flag == "-C")
-                .expect("validated pair");
+                .ok_or(std::fmt::Error)?;
+            #[allow(
+                clippy::as_conversions,
+                reason = "Formatting measured counts to one decimal place intentionally rounds to floating point."
+            )]
             let time = |s: &MeasuredOutcome| s.wall_time_micros as f64 / 1000.0;
+            #[allow(
+                clippy::as_conversions,
+                reason = "Formatting measured counts to one decimal place intentionally rounds to floating point."
+            )]
             let rss =
                 |s: &MeasuredOutcome| s.peak_rss_bytes.unwrap_or_default() as f64 / 1_048_576.0;
             let plain_ms = median(plain, time);
@@ -247,8 +267,8 @@ fn render(reports: &[ColorReport]) -> Result<String, std::fmt::Error> {
                 color_ms / plain_ms,
                 median(plain, rss),
                 median(color, rss),
-                plain.samples[0].output_bytes,
-                color.samples[0].output_bytes
+                plain.samples.first().ok_or(std::fmt::Error)?.output_bytes,
+                color.samples.first().ok_or(std::fmt::Error)?.output_bytes
             )?;
         }
         output.push('\n');

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Runtime benchmark adapter contract checks.
 
 use std::{fs, path::Path};

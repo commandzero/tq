@@ -5,8 +5,11 @@ use tq_core::{Bytecode, Value, Vm, VmLimits};
 
 fuzz_target!(|data: &[u8]| {
     let words = data
-        .chunks_exact(4)
-        .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes)
         .collect::<Vec<_>>();
     if let Ok(bytecode) = Bytecode::decode(&words) {
         let mut vm = Vm::from_validated_bytecode(

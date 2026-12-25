@@ -93,7 +93,7 @@ fn join_values<'a>(
 }
 
 fn push_bounded(output: &mut String, value: &str, output_limit: usize) -> Result<(), VmError> {
-    let length = output
+    output
         .len()
         .checked_add(value.len())
         .filter(|length| *length <= output_limit)
@@ -101,7 +101,7 @@ fn push_bounded(output: &mut String, value: &str, output_limit: usize) -> Result
             resource: "output-bytes",
         })?;
     output
-        .try_reserve_exact(length - output.len())
+        .try_reserve_exact(value.len())
         .map_err(|_| VmError::Resource {
             resource: "output-bytes",
         })?;
@@ -217,10 +217,5 @@ fn kind(value: &Value) -> &'static str {
 }
 
 fn hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+    u8::try_from(char::from(byte).to_digit(16)?).ok()
 }

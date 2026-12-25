@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Semantic palette and undecorated-byte contracts for native writers.
 
 use tq_core::{
@@ -24,6 +26,10 @@ fn write(format: NativeFormat, value: &Value, options: OutputOptions) -> Vec<u8>
     output
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The test scanner advances across known SGR pairs or single bytes in an allocated fixture."
+)]
 fn strip_sgr(bytes: &[u8]) -> Vec<u8> {
     let mut output = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -90,7 +96,7 @@ fn json_lines_and_json_sequence_accept_color_and_preserve_frames() {
         let options = colored_options(match format {
             NativeFormat::JsonLines => OutputFormat::JsonLines,
             NativeFormat::JsonSequence => OutputFormat::JsonSequence,
-            _ => unreachable!(),
+            _ => panic!("unexpected variant in test fixture"),
         });
         assert_strips_to_plain(format, &values[0], options.clone());
         let colored = write(format, &values[1], options);
@@ -101,7 +107,7 @@ fn json_lines_and_json_sequence_accept_color_and_preserve_frames() {
         match format {
             NativeFormat::JsonLines => assert!(colored.ends_with(b"\n")),
             NativeFormat::JsonSequence => assert!(colored.starts_with(b"\x1e")),
-            _ => unreachable!(),
+            _ => panic!("unexpected variant in test fixture"),
         }
     }
 }
@@ -187,7 +193,7 @@ fn yaml_and_delimited_writers_color_syntax_without_changing_bytes() {
             colored_options(match format {
                 NativeFormat::Csv => OutputFormat::Csv,
                 NativeFormat::Tsv => OutputFormat::Tsv,
-                _ => unreachable!(),
+                _ => panic!("unexpected variant in test fixture"),
             }),
         );
     }

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Cross-format black-box contracts for tq output presentation.
 
 use std::io::Write;
@@ -40,12 +42,16 @@ fn run(args: &[&str], input: &[u8], colors: Option<&str>) -> Output {
 
 fn run_mode(args: &[&str], input: &[u8], colored: bool, colors: Option<&str>) -> Output {
     let flag = if colored { "-C" } else { "-M" };
-    let mut all_args = Vec::with_capacity(args.len() + 1);
+    let mut all_args = Vec::new();
     all_args.push(flag);
     all_args.extend_from_slice(args);
     run(&all_args, input, colors)
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The test scanner advances across known SGR pairs or single bytes in an allocated fixture."
+)]
 fn strip_sgr(bytes: &[u8]) -> Vec<u8> {
     let mut stripped = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -359,8 +365,8 @@ fn unframed_multi_result_failure_publishes_no_colored_bytes() {
     let plain = run_mode(&args, b"", false, None);
     assert!(!colored.status.success());
     assert_eq!(colored.status, plain.status);
-    assert_eq!(colored.stdout, [] as [u8; 0]);
-    assert_eq!(plain.stdout, [] as [u8; 0]);
+    assert_eq!(colored.stdout, <[u8; 0]>::default());
+    assert_eq!(plain.stdout, <[u8; 0]>::default());
 }
 
 #[test]
@@ -371,7 +377,7 @@ fn empty_result_has_no_presentation_bytes() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(output.stdout, <[u8; 0]>::default());
 }
 
 #[test]

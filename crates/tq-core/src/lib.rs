@@ -65,3 +65,21 @@ pub use resolve::{
 };
 pub use value::{Object, ObjectReserveError, Value, ValueKind};
 pub use vm::{EffectSink, InputCursor, InputValue, Vm, VmError, VmLimits, VmObservations};
+
+#[allow(
+    clippy::as_conversions,
+    reason = "The compile-time width check guarantees every bytecode operand fits a slice index."
+)]
+const fn operand_index(value: u32) -> usize {
+    const { assert!(usize::BITS >= u32::BITS) }
+    value as usize
+}
+
+#[allow(
+    clippy::as_conversions,
+    reason = "The compile-time width check guarantees lossless widening of source offsets."
+)]
+const fn offset_u64(value: usize) -> u64 {
+    const { assert!(usize::BITS <= u64::BITS) }
+    value as u64
+}

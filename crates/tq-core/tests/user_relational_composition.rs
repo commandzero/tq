@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM coverage for composed SQL-style relational built-ins.
 
 use tq_core::{ResolveOptions, Value, Vm, VmError, VmLimits, analyze, parse, resolve};
@@ -197,14 +199,14 @@ fn relational_composition_preserves_late_errors_after_partial_results() {
         r#"def contains(f): IN(f); contains((2, error("later")))"#,
         "1",
     );
-    assert_eq!(values, [] as [tq_core::Value; 0]);
+    assert_eq!(values, <[tq_core::Value; 0]>::default());
     assert!(error.to_string().contains("later"));
 
     let (values, error) = evaluate_until_error(
         r#"def make(f; g): INDEX(f; g); make(.[]; error("later"))"#,
         "[1]",
     );
-    assert_eq!(values, [] as [tq_core::Value; 0]);
+    assert_eq!(values, <[tq_core::Value; 0]>::default());
     assert!(error.to_string().contains("later"));
 }
 

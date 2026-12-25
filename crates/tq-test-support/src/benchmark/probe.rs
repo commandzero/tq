@@ -71,10 +71,13 @@ fn touched_allocation(bytes: usize) -> Vec<u8> {
     let mut allocation = vec![0_u8; bytes];
     for (index, chunk) in allocation.chunks_mut(PAGE_TOUCH_STRIDE_BYTES).enumerate() {
         let value = black_box(index.to_le_bytes()[0].wrapping_mul(31).wrapping_add(1));
-        chunk[0] = value;
+        let Some(first) = chunk.first_mut() else {
+            continue;
+        };
+        *first = value;
         // Read the stored value through black_box as well. This keeps the
         // page-touching store observable to optimizers in release builds.
-        black_box(chunk[0]);
+        black_box(*first);
     }
     black_box(allocation.as_slice());
     allocation

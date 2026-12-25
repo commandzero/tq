@@ -5,6 +5,32 @@ use std::{fmt, sync::Arc};
 use thiserror::Error;
 use tq_core::{Number, SourcePosition, Span};
 
+#[allow(
+    clippy::as_conversions,
+    reason = "The compile-time check guarantees lossless conversion of buffer lengths to stream offsets."
+)]
+const fn byte_count(length: usize) -> u64 {
+    const { assert!(usize::BITS <= u64::BITS) }
+    length as u64
+}
+
+#[allow(
+    clippy::indexing_slicing,
+    reason = "Each masked nibble indexes one of sixteen hexadecimal digits."
+)]
+fn control_escape(character: char) -> [u8; 6] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let [_, _, _, byte] = u32::from(character).to_be_bytes();
+    [
+        b'\\',
+        b'u',
+        b'0',
+        b'0',
+        HEX[usize::from(byte >> 4)],
+        HEX[usize::from(byte & 15)],
+    ]
+}
+
 mod decoder;
 mod dom;
 mod replay;

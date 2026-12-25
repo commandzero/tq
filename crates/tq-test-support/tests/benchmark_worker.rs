@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public worker isolation checks. These are lifecycle tests, not calibration.
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
@@ -284,7 +286,9 @@ fn run_fault_helper(mode: &str) {
         }
         let release =
             PathBuf::from(env::var_os(RELEASE_ENV).expect("non-reading worker release marker"));
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline = std::time::Instant::now()
+            .checked_add(Duration::from_secs(30))
+            .expect("test timeout fits the monotonic clock");
         while fs::metadata(&release).is_err() && std::time::Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
@@ -428,7 +432,9 @@ fn run_delayed_proxy(mode: &str, request: &serde_json::Value) {
 
 fn wait_for_reply_marker(reply: &std::path::Path) {
     let marker = reply.with_extension("ready");
-    let deadline = std::time::Instant::now() + Duration::from_secs(7);
+    let deadline = std::time::Instant::now()
+        .checked_add(Duration::from_secs(7))
+        .expect("test timeout fits the monotonic clock");
     while fs::metadata(&marker).is_err() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -480,7 +486,9 @@ fn request_path(request: &serde_json::Value, field: &str) -> PathBuf {
 }
 
 fn wait_for_descendant_pid(path: &std::path::Path, timeout: Duration) -> i32 {
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = std::time::Instant::now()
+        .checked_add(timeout)
+        .expect("test timeout fits the monotonic clock");
     loop {
         if let Ok(output) = fs::read_to_string(path)
             && let Some(line) = output.strip_suffix('\n')
@@ -674,7 +682,9 @@ fn process_is_alive(pid: i32) -> bool {
 }
 
 fn wait_until_gone(pid: i32) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now()
+        .checked_add(Duration::from_secs(5))
+        .expect("test timeout fits the monotonic clock");
     while process_is_alive(pid) {
         assert!(
             std::time::Instant::now() < deadline,

@@ -12,9 +12,11 @@ fn committed_input_codec_consumer_preserves_source_and_typed_failure() {
         type Error = std::io::Error;
         fn consume(&mut self, event: Event) -> Result<(), Self::Error> {
             let Event::DocumentStart { span } = event else {
-                panic!("first event")
+                return Err(std::io::Error::other("expected document start"));
             };
-            assert_eq!(span.source, SourceId::new(42));
+            if span.source != SourceId::new(42) {
+                return Err(std::io::Error::other("incorrect source"));
+            }
             Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
         }
     }
@@ -730,11 +732,11 @@ fn json_codec_forwards_decoded_events_and_preserves_scalar_errors() {
         }
 
         fn consume_text_key(&mut self, _: Span, _: String, _: bool) -> Result<(), String> {
-            panic!("decoded key must retain its shared string")
+            Err("decoded key must retain its shared string".to_owned())
         }
 
         fn consume_number_literal(&mut self, _: Span, _: String) -> Result<(), String> {
-            panic!("decoded number must retain its parsed representation")
+            Err("decoded number must retain its parsed representation".to_owned())
         }
     }
     let input = NativeFormat::Json

@@ -236,6 +236,10 @@ impl RegexCursor {
                 self.done = true;
                 return Ok(None);
             };
+            #[allow(
+                clippy::expect_used,
+                reason = "Capture zero is the whole match, always present on a successful regex capture."
+            )]
             let whole = captures.get(0).expect("regex captures include whole match");
             let start = whole.start();
             let end = whole.end();
@@ -403,6 +407,10 @@ impl RegexSubstitutionState {
                 return Ok(None);
             }
             self.checked(checkpoint())?;
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "The preceding check bounds next_output and the checkpoint does not change the branches."
+            )]
             let branch = std::mem::take(&mut self.branches[self.next_output]);
             self.next_output = self.next_output.saturating_add(1);
             return Ok(Some(RegexSubstitutionEvent::Output(Value::string(branch))));
@@ -419,9 +427,13 @@ impl RegexSubstitutionState {
             }
 
             let input = Arc::clone(&self.input);
-            let tail = &input[self.copied..];
+            let tail = input.split_at(self.copied).1;
             for index in 0..self.branches.len() {
                 self.checked(checkpoint())?;
+                #[allow(
+                    clippy::indexing_slicing,
+                    reason = "The loop bounds index by the branch count and does not resize the vector."
+                )]
                 let result =
                     push_bounded(&mut self.branches[index], tail, self.limits.output_bytes);
                 self.checked(result)?;
@@ -447,9 +459,13 @@ impl RegexSubstitutionState {
         }
         let input = Arc::clone(&self.input);
         let copied = self.copied;
-        let between = &input[copied..start];
+        let between = input.split_at(start).0.split_at(copied).1;
         for index in 0..self.branches.len() {
             self.checked(checkpoint())?;
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "The loop bounds index by the branch count and does not resize the vector."
+            )]
             let result = push_bounded(&mut self.branches[index], between, self.limits.output_bytes);
             self.checked(result)?;
         }
@@ -515,7 +531,7 @@ impl RegexSubstitutionState {
             return self.fail(resource("regex-replacement-count"));
         }
         if replacements.len() > self.branches.len() {
-            let additional = replacements.len() - self.branches.len();
+            let additional = replacements.len().abs_diff(self.branches.len());
             let reserve = self
                 .branches
                 .try_reserve(additional)
@@ -537,6 +553,10 @@ impl RegexSubstitutionState {
                 break;
             }
             self.checked(checkpoint())?;
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "The loop bounds index by the branch count and does not resize the vector."
+            )]
             let result = push_bounded(&mut self.branches[index], value, self.limits.output_bytes);
             self.checked(result)?;
         }
@@ -545,6 +565,10 @@ impl RegexSubstitutionState {
     }
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The character was read at this offset and ends within the input slice."
+)]
 fn advance_regex_position(input: &str, offset: usize) -> usize {
     input
         .get(offset..)
@@ -704,14 +728,18 @@ pub(crate) fn regex_split(
     while let Some(RegexPull::Span { start, end }) = cursor.next(checkpoint)? {
         push_regex_value(
             &mut pieces,
-            regex_split_piece(&input[copied..start], limits, checkpoint)?,
+            regex_split_piece(
+                input.split_at(start).0.split_at(copied).1,
+                limits,
+                checkpoint,
+            )?,
             limits,
         )?;
         copied = end;
     }
     push_regex_value(
         &mut pieces,
-        regex_split_piece(&input[copied..], limits, checkpoint)?,
+        regex_split_piece(input.split_at(copied).1, limits, checkpoint)?,
         limits,
     )?;
     if stream {
@@ -772,7 +800,7 @@ pub(crate) fn todate_iso8601(input: &Value, output_limit: usize) -> Result<Value
 
 pub(crate) fn gmtime(input: &Value) -> Result<Value, VmError> {
     let timestamp = value_timestamp(input, "gmtime")?;
-    Ok(datetime_array(Offset::UTC.to_datetime(timestamp)))
+    datetime_array(Offset::UTC.to_datetime(timestamp))
 }
 
 pub(crate) fn localtime(input: &Value, allowed: bool) -> Result<Value, VmError> {
@@ -780,7 +808,7 @@ pub(crate) fn localtime(input: &Value, allowed: bool) -> Result<Value, VmError> 
     let timestamp = value_timestamp(input, "localtime")?;
     let timezone = TimeZone::try_system()
         .map_err(|_| runtime("system time zone is unavailable on this platform"))?;
-    Ok(datetime_array(timestamp.to_zoned(timezone).datetime()))
+    datetime_array(timestamp.to_zoned(timezone).datetime())
 }
 
 pub(crate) fn mktime(input: &Value) -> Result<Value, VmError> {
@@ -797,7 +825,7 @@ pub(crate) fn strptime(input: &Value, format: &str) -> Result<Value, VmError> {
     };
     let datetime = DateTime::strptime(format.as_bytes(), text.as_bytes())
         .map_err(|_| runtime("date/time value does not match the requested format"))?;
-    Ok(datetime_array(datetime))
+    datetime_array(datetime)
 }
 
 pub(crate) fn strftime(input: &Value, format: &str, output_limit: usize) -> Result<Value, VmError> {
@@ -962,6 +990,10 @@ impl LongestRegex {
         if self.has_keep_out {
             input_start
         } else {
+            #[allow(
+                clippy::expect_used,
+                reason = "Capture zero is the whole match, always present on a successful regex capture."
+            )]
             present
                 .get(0)
                 .expect("regex captures include whole match")
@@ -981,7 +1013,13 @@ impl LongestRegex {
         start: usize,
     ) -> impl Iterator<Item = (usize, usize)> + 't {
         let max_end = self.max_consumed.map_or(text.len(), |max| {
-            let scalar_end = text[start..]
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "char_indices returns an offset within the suffix beginning at start."
+            )]
+            let scalar_end = text
+                .split_at(start)
+                .1
                 .char_indices()
                 .nth(max.scalars)
                 .map_or(text.len(), |(offset, _)| start + offset);
@@ -1077,7 +1115,7 @@ impl RegexProgram {
                 continue;
             }
             if best.is_some()
-                && (text.len() - start <= best_length
+                && (text.len().abs_diff(start) <= best_length
                     || max_consumed.is_some_and(|max| best_length >= max.bytes))
             {
                 break;
@@ -1099,7 +1137,7 @@ impl RegexProgram {
                 continue;
             }
             for (remaining_chars, end) in longest.endpoints(text, start) {
-                if end < start || (best.is_some() && end - start <= best_length) {
+                if end < start || (best.is_some() && end.abs_diff(start) <= best_length) {
                     break;
                 }
                 if self.ignore_empty && end == start {
@@ -1131,7 +1169,7 @@ impl RegexProgram {
                     .map_err(regex_runtime_error);
                 checkpoint()?;
                 if let Some(captures) = captures? {
-                    best_length = end - start;
+                    best_length = end.abs_diff(start);
                     best = Some(captures);
                     break;
                 }
@@ -1163,6 +1201,10 @@ fn match_object(
     regex: &Regex,
     captures: &Captures<'_, str>,
 ) -> Result<Value, VmError> {
+    #[allow(
+        clippy::expect_used,
+        reason = "Capture zero is the whole match, always present on a successful regex capture."
+    )]
     let whole = captures.get(0).expect("regex captures include whole match");
     let mut object = IndexMap::new();
     object.insert(
@@ -1223,6 +1265,10 @@ fn capture_string(capture: Option<Match<'_>>) -> Value {
 }
 
 fn scan_value(captures: &Captures<'_, str>) -> Value {
+    #[allow(
+        clippy::expect_used,
+        reason = "Capture zero is the whole match, always present on a successful regex capture."
+    )]
     let whole = captures.get(0).expect("regex captures include whole match");
     if captures.len() == 1 {
         Value::string(whole.as_str())
@@ -1236,41 +1282,44 @@ fn scan_value(captures: &Captures<'_, str>) -> Value {
 }
 
 fn char_offset(input: &str, byte_offset: usize) -> usize {
-    input[..byte_offset].chars().count()
+    input.split_at(byte_offset).0.chars().count()
 }
 
-fn datetime_array(datetime: DateTime) -> Value {
+fn datetime_array(datetime: DateTime) -> Result<Value, VmError> {
     let second =
         f64::from(datetime.second()) + f64::from(datetime.subsec_nanosecond()) / 1_000_000_000.0;
-    Value::array(vec![
-        number_i64(i64::from(datetime.year())).expect("year is numeric"),
-        number_i64(i64::from(datetime.month()) - 1).expect("month is numeric"),
-        number_i64(i64::from(datetime.day())).expect("day is numeric"),
-        number_i64(i64::from(datetime.hour())).expect("hour is numeric"),
-        number_i64(i64::from(datetime.minute())).expect("minute is numeric"),
-        number_f64(second).expect("second is finite"),
-        number_i64(i64::from(datetime.weekday().to_sunday_zero_offset()))
-            .expect("weekday is numeric"),
-        number_i64(i64::from(datetime.day_of_year()) - 1).expect("year day is numeric"),
-    ])
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Month and ordinal day are positive, widened to i64 before conversion to zero-based values."
+    )]
+    Ok(Value::array(vec![
+        number_i64(i64::from(datetime.year()))?,
+        number_i64(i64::from(datetime.month()) - 1)?,
+        number_i64(i64::from(datetime.day()))?,
+        number_i64(i64::from(datetime.hour()))?,
+        number_i64(i64::from(datetime.minute()))?,
+        number_f64(second)?,
+        number_i64(i64::from(datetime.weekday().to_sunday_zero_offset()))?,
+        number_i64(i64::from(datetime.day_of_year()) - 1)?,
+    ]))
 }
 
 fn array_datetime(input: &Value, operation: &str) -> Result<DateTime, VmError> {
     let Value::Array(values) = input else {
         return Err(type_error(operation, input));
     };
-    if values.len() < 6 {
+    let [year, month, day, hour, minute, seconds, ..] = values.as_ref() else {
         return Err(runtime(format!(
             "{operation} requires a date/time array with six fields"
         )));
-    }
-    let year = integer_component(&values[0], operation, "year")?;
-    let month = integer_component(&values[1], operation, "month")?.saturating_add(1);
-    let day = integer_component(&values[2], operation, "day")?;
-    let hour = integer_component(&values[3], operation, "hour")?;
-    let minute = integer_component(&values[4], operation, "minute")?;
-    let Value::Number(second_number) = &values[5] else {
-        return Err(type_error(operation, &values[5]));
+    };
+    let year = integer_component(year, operation, "year")?;
+    let month = integer_component(month, operation, "month")?.saturating_add(1);
+    let day = integer_component(day, operation, "day")?;
+    let hour = integer_component(hour, operation, "hour")?;
+    let minute = integer_component(minute, operation, "minute")?;
+    let Value::Number(second_number) = seconds else {
+        return Err(type_error(operation, seconds));
     };
     let second = second_number.as_f64();
     if !second.is_finite() {

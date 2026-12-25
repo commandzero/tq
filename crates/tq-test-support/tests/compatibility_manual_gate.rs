@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![allow(missing_docs)]
 
 use std::{collections::BTreeSet, path::Path};
@@ -377,11 +378,12 @@ fn verdict_counts_keep_historical_differences_in_the_failure_bucket() {
 
 #[test]
 fn strict_gate_rejects_injected_mismatch_skip_missing_reference_timeout_and_normalization_error() {
+    type Mutation = Box<dyn Fn(&mut Value)>;
     let (catalog, inventory, review_ids, _) = baseline_inputs();
     let baseline = passing_report();
     validate_strict_manual_report(&baseline, &catalog, &inventory, &review_ids)
         .expect("the unmodified synthetic report is a passing campaign");
-    for (label, mutate) in [
+    let mutations: [(&str, Mutation); _] = [
         (
             "mismatch",
             Box::new(|report: &mut Value| {
@@ -389,7 +391,7 @@ fn strict_gate_rejects_injected_mismatch_skip_missing_reference_timeout_and_norm
                 report["cases"][0]["differences"] = serde_json::json!([{
                     "summary": "result sequence"
                 }]);
-            }) as Box<dyn Fn(&mut Value)>,
+            }),
         ),
         (
             "skip",
@@ -416,7 +418,8 @@ fn strict_gate_rejects_injected_mismatch_skip_missing_reference_timeout_and_norm
                 report["cases"][0]["tq"]["state"] = Value::String("harness-error".to_owned());
             }),
         ),
-    ] {
+    ];
+    for (label, mutate) in mutations {
         let mut report = baseline.clone();
         mutate(&mut report);
         let error = validate_strict_manual_report(&report, &catalog, &inventory, &review_ids)
@@ -740,7 +743,7 @@ fn reviewed_disparity_binds_every_independent_output_observation() {
             "tq_toon" => &mut row["tq_toon"],
             "compact-jq" => &mut row["compact"]["jq"],
             "compact-tq" => &mut row["compact"]["tq"],
-            _ => unreachable!(),
+            _ => panic!("unexpected variant in test fixture"),
         };
         observation["stdout_hex"] = "6368616e676564".into();
         assert!(

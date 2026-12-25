@@ -426,6 +426,10 @@ type RunTestCaptureHandle = Arc<Mutex<RunTestCapture>>;
 
 impl RunTestCapture {
     fn new(expected_values: usize) -> Self {
+        #[allow(
+            clippy::expect_used,
+            reason = "The fixed run-tests file cap is below the minimum supported usize maximum."
+        )]
         Self {
             values: Vec::new(),
             retained_bytes: 0,
@@ -485,13 +489,11 @@ fn run_tests<R: Read, W: Write, E: Write>(
         .map_err(|_| RunError::Cli(CliError::Usage("test file must be UTF-8".to_owned())))?;
     let (cases, mut malformed) = parse_run_test_cases(&source);
     let mut passed = 0_usize;
-    for (number, case) in cases.iter().enumerate() {
+    for (number, case) in (1_usize..).zip(&cases) {
         writeln!(
             stdout,
             "Test #{}: '{}' at line number {}",
-            number + 1,
-            case.filter,
-            case.line
+            number, case.filter, case.line
         )?;
         let outcome = run_test_case(case, process_ambient)?;
         let RunTestOutcome {
@@ -664,45 +666,33 @@ fn parse_run_test_cases(source: &str) -> (Vec<RunTestCase>, usize) {
     let mut malformed = 0_usize;
     let mut block: Vec<(usize, &str)> = Vec::new();
     let mut finish = |block: &mut Vec<(usize, &str)>| {
-        if block.is_empty() {
-            return;
-        }
-        let (_, first) = block[0];
-        let compile_failure = first == "%%FAIL";
-        let filter_offset = usize::from(compile_failure);
-        // jq's compile-failure form is `%%FAIL`, filter, expected diagnostic;
-        // it deliberately has no input line because compilation stops first.
-        let required = if compile_failure {
-            filter_offset + 2
-        } else {
-            2
+        let (line, filter, input, expected, compile_failure) = match block.as_slice() {
+            [] => return,
+            [(_, "%%FAIL"), (line, filter), expected @ ..] if !expected.is_empty() => {
+                (*line, *filter, "", expected, true)
+            }
+            [(_, "%%FAIL"), ..] | [_] => {
+                malformed = malformed.saturating_add(1);
+                block.clear();
+                return;
+            }
+            [(line, filter), (_, input), expected @ ..] => {
+                (*line, *filter, *input, expected, false)
+            }
         };
-        if block.len() < required {
-            malformed = malformed.saturating_add(1);
-        } else {
-            cases.push(RunTestCase {
-                line: block[filter_offset].0,
-                filter: block[filter_offset].1.to_owned(),
-                input: if compile_failure {
-                    String::new()
-                } else {
-                    block[1].1.to_owned()
-                },
-                expected: block[if compile_failure {
-                    filter_offset + 1
-                } else {
-                    2
-                }..]
-                    .iter()
-                    .map(|(_, value)| (*value).to_owned())
-                    .collect(),
-                compile_failure,
-            });
-        }
+        cases.push(RunTestCase {
+            line,
+            filter: filter.to_owned(),
+            input: input.to_owned(),
+            expected: expected
+                .iter()
+                .map(|(_, value)| (*value).to_owned())
+                .collect(),
+            compile_failure,
+        });
         block.clear();
     };
-    for (index, line) in source.lines().enumerate() {
-        let line_number = index + 1;
+    for (line_number, line) in (1_usize..).zip(source.lines()) {
         if line.trim().is_empty() {
             finish(&mut block);
         } else if !line.trim_start().starts_with('#') {
@@ -823,22 +813,24 @@ fn render_jq_compile_diagnostic(
         construct_context,
     };
     let (start, end, byte_width) = jq_diagnostic_span(&span)?;
-    let line_start = filter[..start].rfind('\n').map_or(0, |index| index + 1);
-    let line_end = filter[start..]
+    let before = filter.get(..start)?;
+    let line_start = before
+        .rfind('\n')
+        .and_then(|index| index.checked_add(1))
+        .unwrap_or(0);
+    let line_end = filter
+        .get(start..)?
         .find('\n')
-        .map_or(filter.len(), |offset| start + offset);
-    let line = filter[..line_start]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1;
-    let column = filter[line_start..start].chars().count() + 1;
+        .and_then(|offset| start.checked_add(offset))
+        .unwrap_or(filter.len());
+    let line = filter.get(..line_start)?.split('\n').count();
+    let column = before.get(line_start..)?.chars().count().checked_add(1)?;
     let width = if byte_width {
         end.min(line_end).saturating_sub(start).max(1)
     } else {
-        filter[start..end.min(line_end)].chars().count().max(1)
+        filter.get(start..end.min(line_end))?.chars().count().max(1)
     };
-    let source_line = &filter[line_start..line_end];
+    let source_line = filter.get(line_start..line_end)?;
     let caret = format!(
         "{}{}",
         " ".repeat(column.saturating_sub(1)),
@@ -869,13 +861,12 @@ fn jq_diagnostic_summary(filter: &str, parts: &JqDiagnosticParts<'_>) -> Option<
         (format!("{filter} is not defined"), name.to_owned())
     } else if *code == "TQ-LEX-STRING-001" && *message == "invalid string escape" {
         let slash = filter.find('\\').unwrap_or(0);
-        let column = filter[..slash].chars().count() + 3;
+        let column = filter.get(..slash)?.chars().count().checked_add(3)?;
         (
             format!("Invalid escape at line 1, column {column} (while parsing '{filter}')"),
             String::new(),
         )
-    } else if object_value.is_some() {
-        let (start, end) = object_value.expect("object context was checked");
+    } else if let Some((start, end)) = *object_value {
         (
             jq_unexpected_literal_summary(filter, start, Some(end)),
             String::new(),
@@ -902,7 +893,7 @@ fn jq_diagnostic_summary(filter: &str, parts: &JqDiagnosticParts<'_>) -> Option<
         && *message == "expected 'then'"
         && (*label_start).is_some_and(|start| start < filter.len())
     {
-        let start = label_start.expect("token label was checked");
+        let start = (*label_start)?;
         (
             format!(
                 "syntax error, unexpected {}, expecting then or '|' or ','",
@@ -1047,9 +1038,11 @@ fn jq_diagnostic_span(span: &JqDiagnosticSpan<'_>) -> Option<(usize, usize, bool
             start
         };
         if message == "invalid string escape" {
-            let slash = filter[content_start..]
+            let slash = filter
+                .get(content_start..)?
                 .find('\\')
-                .map_or(content_start, |offset| content_start + offset);
+                .and_then(|offset| content_start.checked_add(offset))
+                .unwrap_or(content_start);
             Some((slash, slash.saturating_add(2).min(filter.len())))
         } else {
             Some((
@@ -1075,9 +1068,10 @@ fn jq_diagnostic_span(span: &JqDiagnosticSpan<'_>) -> Option<(usize, usize, bool
         )
     } else {
         let hint = label_start.unwrap_or(0).min(filter.len());
-        let start = filter[hint..]
+        let start = filter
+            .get(hint..)?
             .find(needle)
-            .map_or_else(|| filter.find(needle), |offset| Some(hint + offset))?;
+            .map_or_else(|| filter.find(needle), |offset| hint.checked_add(offset))?;
         (start, start.saturating_add(needle.len()))
     };
     Some((start, end, byte_width))
@@ -1094,12 +1088,19 @@ fn jq_unexpected_token_summary(filter: &str, start: usize, end: Option<usize>) -
     let end = end
         .unwrap_or_else(|| start.saturating_add(1))
         .min(filter.len());
-    let token = filter[start..end].chars().next().unwrap_or('\0');
+    let token = filter
+        .split_at(end)
+        .0
+        .split_at(start)
+        .1
+        .chars()
+        .next()
+        .unwrap_or('\0');
     let token = match token {
         ']' | '}' | ')' => "INVALID_CHARACTER".to_owned(),
         character => format!("'{character}'"),
     };
-    let expectation = if filter[..start].trim().is_empty() {
+    let expectation = if filter.split_at(start).0.trim().is_empty() {
         ", expecting end of file"
     } else {
         ""
@@ -1111,7 +1112,14 @@ fn jq_unexpected_literal_summary(filter: &str, start: usize, end: Option<usize>)
     let end = end
         .unwrap_or_else(|| start.saturating_add(1))
         .min(filter.len());
-    let token = filter[start..end].chars().next().unwrap_or('\0');
+    let token = filter
+        .split_at(end)
+        .0
+        .split_at(start)
+        .1
+        .chars()
+        .next()
+        .unwrap_or('\0');
     format!("syntax error, unexpected '{token}'")
 }
 
@@ -1119,7 +1127,7 @@ fn jq_unexpected_word_summary(filter: &str, start: usize, end: Option<usize>) ->
     let end = end
         .unwrap_or_else(|| start.saturating_add(1))
         .min(filter.len());
-    let token = &filter[start..end];
+    let token = filter.split_at(end).0.split_at(start).1;
     if token.chars().all(char::is_alphanumeric) {
         token.to_owned()
     } else {
@@ -1133,7 +1141,7 @@ fn jq_parser_token_name(filter: &str, start: usize, end: Option<usize>) -> Strin
     let end = end
         .unwrap_or_else(|| start.saturating_add(1))
         .min(filter.len());
-    let token = &filter[start..end];
+    let token = filter.split_at(end).0.split_at(start).1;
     if !token.is_empty()
         && token.chars().all(|character| {
             character.is_ascii_digit() || matches!(character, '.' | '-' | '+' | 'e' | 'E')
@@ -1152,10 +1160,10 @@ fn jq_eof_token_span(filter: &str) -> (usize, usize) {
         return (0, 1);
     };
     if !(last.is_alphanumeric() || matches!(last, '_' | '$')) {
-        return (last_start, last_start + last.len_utf8());
+        return (last_start, filter.len());
     }
     let mut start = last_start;
-    for (index, character) in filter[..last_start].char_indices().rev() {
+    for (index, character) in filter.split_at(last_start).0.char_indices().rev() {
         if character.is_alphanumeric() || matches!(character, '_' | '$') {
             start = index;
         } else {
@@ -1530,6 +1538,10 @@ fn run_resolved_filter<R: Read + Send, W: Write, E: Write>(
     let program = analyzed.compile().map_err(RunError::Compile)?;
 
     if analysis.selected_plan == PlanKind::Transcode {
+        #[allow(
+            clippy::expect_used,
+            reason = "Only analysis with a transcode proof selects this execution plan."
+        )]
         let proof = analysis
             .transcode_proof
             .expect("selected transcode analysis carries a proof");
@@ -1585,6 +1597,10 @@ fn run_resolved_filter<R: Read + Send, W: Write, E: Write>(
                 stderr,
                 capture.clone(),
             ),
+            #[allow(
+                clippy::unreachable,
+                reason = "Automatic selection returns only typed automatic plans."
+            )]
             _ => unreachable!("automatic selection returns an automatic typed plan"),
         };
     }
@@ -1836,6 +1852,10 @@ fn run_resolved_filter<R: Read + Send, W: Write, E: Write>(
                         identity: Arc::from(identity),
                         line_number,
                     }]);
+                    #[allow(
+                        clippy::expect_used,
+                        reason = "The slurp cursor was constructed with exactly one array input."
+                    )]
                     let input = cursor.next_value()?.expect("slurp supplies one input");
                     let _ = evaluate(StructuredInput::Value(input), Some(cursor))?;
                 }
@@ -1871,6 +1891,10 @@ fn run_resolved_filter<R: Read + Send, W: Write, E: Write>(
                 let input = if options.null_input {
                     Value::Null
                 } else {
+                    #[allow(
+                        clippy::expect_used,
+                        reason = "The slurp cursor was constructed with exactly one array input."
+                    )]
                     cursor.next_value()?.expect("slurp supplies one input")
                 };
                 let _ = evaluate(StructuredInput::Value(input), Some(cursor))?;
@@ -2155,7 +2179,7 @@ fn run_resolved_filter<R: Read + Send, W: Write, E: Write>(
             {
                 return Err(RunError::Runtime(VmError::Halt {
                     status,
-                    stderr: Arc::from([] as [u8; 0]),
+                    stderr: Arc::from(<[u8; 0]>::default()),
                 }));
             }
             error if continue_document_roots && is_recoverable_document_runtime_error(&error) => {
@@ -2270,7 +2294,7 @@ fn transcode_proof(
             ToonFraming::Unframed => TranscodeCommitment::AtomicUnframed,
         },
         limits: TranscodeLimits {
-            maximum_memory_bytes: options.limits.preparation_memory_bytes as u64,
+            maximum_memory_bytes: crate::byte_count(options.limits.preparation_memory_bytes),
             maximum_spool_bytes: options.limits.spool_bytes,
             maximum_output_bytes: options.limits.output_bytes,
             maximum_depth: options.limits.depth,
@@ -2291,6 +2315,10 @@ fn run_transcode_filter<R: Read, W: Write>(
     stdin: &mut R,
     stdout: &mut W,
 ) -> Result<ExitStatus, RunError> {
+    #[allow(
+        clippy::expect_used,
+        reason = "Only analysis with a transcode proof selects this execution plan."
+    )]
     let proof = *plan
         .transcode_proof()
         .expect("typed transcode plan carries its proof");
@@ -2433,7 +2461,12 @@ fn transcode_sources<R: Read, W: Write>(
         options.files.clone()
     };
     for (index, path) in files.into_iter().enumerate() {
-        let source = SourceId::new(u32::try_from(index + 1).unwrap_or(u32::MAX));
+        let source = SourceId::new(
+            u32::try_from(index)
+                .ok()
+                .and_then(|index| index.checked_add(1))
+                .unwrap_or(u32::MAX),
+        );
         if path == Path::new("-") {
             transcode_reader(options, format, &mut *stdin, "<stdin>", source, consumer)?;
         } else {
@@ -2460,7 +2493,7 @@ fn transcode_reader<R: Read, W: Write>(
     consumer: &mut TranscodeConsumer<W>,
 ) -> Result<(), RunError> {
     NativeFormat::from_input(format)
-        .expect("typed transcode proof has a committed format")
+        .ok_or_else(invalid_automatic_event)?
         .select_input(decode_options(options, format), InputRepresentation::Events)?
         .open(reader, identity)
         .consume_codec_events(source, consumer)
@@ -2781,7 +2814,10 @@ where
         return project_committed_input(options, format, reader, identity, emit);
     }
     let selection = NativeFormat::from_input(format)
-        .expect("input is committed")
+        .ok_or_else(|| FormatError::Parse {
+            format,
+            message: "missing committed input format".to_owned(),
+        })?
         .select_input(
             decode_options(options, format),
             InputRepresentation::Documents,
@@ -2795,6 +2831,10 @@ where
                 line_number: document.line_number,
             }),
             NativeInputObservation::Failure(failure) => StructuredInput::Failure(failure),
+            #[allow(
+                clippy::unreachable,
+                reason = "This selection uses document representation."
+            )]
             NativeInputObservation::Event(_) => unreachable!("Document representation"),
         };
         if !emit(input)? {
@@ -2976,63 +3016,69 @@ fn write_explain(
         }
         ExplainFormat::Json => {
             let mut report = analyzed.explain_json();
-            report["execution"] = serde_json::json!({
-                "plan": plan.to_string(),
-            "input_projection": if options.stream { "jq-stream" } else { "documents" },
-                "input_detection": detection,
-                "retained_working_set": retained,
-                "blocking": capabilities.blocking,
-                "spool_policy": spool_policy,
-                "preparation_policy": if staged_toon_stream {
-                    "when selected input is non-strict TOON, stage each complete document to resolve last-write-wins before EventProjector; other inputs use their selected stream route"
-                } else if plan == PlanKind::Transcode {
-                    "stage whole object/array candidates and recursive schemas; spill as required by preparation-memory budget"
-                } else {
-                    "not used by this plan"
-                },
-                "proof": if plan == PlanKind::Transcode {
-                    serde_json::to_value(analysis.transcode_proof)?
-                } else {
-                    serde_json::to_value(&analysis.stream_proof)?
-                },
-                "stream_rejection": analysis.stream_rejection,
-                "hybrid_proof": analysis.hybrid_proof,
-                "parallel_selected_decode": {
-                    "eligible": parallel_selected_decode_explain(options, analysis).0,
-                    "reason": parallel_selected_decode_explain(options, analysis).1,
-                    "worker_count": parallel_worker_count(),
-                },
-                "optimizer_rewrites": analysis.optimizer_rewrites,
-                "transcode_rejection": analysis.transcode_rejection,
-                "identity_proof": analysis.transcode_proof.map(|_| "semantic-identity"),
-                "duplicate_policy": analysis.transcode_proof.map(|proof| proof.duplicate_policy),
-                "duplicate_key_limitation": duplicate_key_limitation(analysis.transcode_proof),
-                "commitment_mode": analysis.transcode_proof.map(|proof| proof.commitment),
-                "high_water": {
-                    "available_in_report": true
-                },
-                "limits": {
-                    "input_bytes": options.limits.input_bytes,
-                    "depth": options.limits.depth,
-                    "token_bytes": options.limits.token_bytes,
-                    "line_bytes": options.limits.line_bytes,
-            "frame_bytes": options.limits.frame_bytes,
-            "fields": options.limits.fields,
-                    "lookahead_bytes": options.limits.lookahead_bytes,
-                    "vm_steps": options.limits.vm_steps,
-                    "results": options.limits.results,
-                    "output_bytes": options.limits.output_bytes,
-                    "preparation_memory_bytes": options.limits.preparation_memory_bytes,
-                    "hybrid_batch_values": options.limits.hybrid_batch_values,
-                    "hybrid_in_flight_batches": options.limits.hybrid_in_flight_batches,
-                    "hybrid_in_flight_bytes": options.limits.hybrid_in_flight_bytes,
-                    "decode_batch_values": options.limits.decode_batch_values,
-                    "decode_batch_bytes": options.limits.decode_batch_bytes,
-                    "decode_in_flight_batches": options.limits.decode_in_flight_batches,
-                    "decode_in_flight_bytes": options.limits.decode_in_flight_bytes,
-                    "spool_bytes": options.limits.spool_bytes,
-                }
-            });
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "explain_json constructs a JSON object and string-key assignment inserts the execution field."
+            )]
+            {
+                report["execution"] = serde_json::json!({
+                    "plan": plan.to_string(),
+                    "input_projection": if options.stream { "jq-stream" } else { "documents" },
+                    "input_detection": detection,
+                    "retained_working_set": retained,
+                    "blocking": capabilities.blocking,
+                    "spool_policy": spool_policy,
+                    "preparation_policy": if staged_toon_stream {
+                        "when selected input is non-strict TOON, stage each complete document to resolve last-write-wins before EventProjector; other inputs use their selected stream route"
+                    } else if plan == PlanKind::Transcode {
+                        "stage whole object/array candidates and recursive schemas; spill as required by preparation-memory budget"
+                    } else {
+                        "not used by this plan"
+                    },
+                    "proof": if plan == PlanKind::Transcode {
+                        serde_json::to_value(analysis.transcode_proof)?
+                    } else {
+                        serde_json::to_value(&analysis.stream_proof)?
+                    },
+                    "stream_rejection": analysis.stream_rejection,
+                    "hybrid_proof": analysis.hybrid_proof,
+                    "parallel_selected_decode": {
+                        "eligible": parallel_selected_decode_explain(options, analysis).0,
+                        "reason": parallel_selected_decode_explain(options, analysis).1,
+                        "worker_count": parallel_worker_count(),
+                    },
+                    "optimizer_rewrites": analysis.optimizer_rewrites,
+                    "transcode_rejection": analysis.transcode_rejection,
+                    "identity_proof": analysis.transcode_proof.map(|_| "semantic-identity"),
+                    "duplicate_policy": analysis.transcode_proof.map(|proof| proof.duplicate_policy),
+                    "duplicate_key_limitation": duplicate_key_limitation(analysis.transcode_proof),
+                    "commitment_mode": analysis.transcode_proof.map(|proof| proof.commitment),
+                    "high_water": {
+                        "available_in_report": true
+                    },
+                    "limits": {
+                        "input_bytes": options.limits.input_bytes,
+                        "depth": options.limits.depth,
+                        "token_bytes": options.limits.token_bytes,
+                        "line_bytes": options.limits.line_bytes,
+                        "frame_bytes": options.limits.frame_bytes,
+                        "fields": options.limits.fields,
+                        "lookahead_bytes": options.limits.lookahead_bytes,
+                        "vm_steps": options.limits.vm_steps,
+                        "results": options.limits.results,
+                        "output_bytes": options.limits.output_bytes,
+                        "preparation_memory_bytes": options.limits.preparation_memory_bytes,
+                        "hybrid_batch_values": options.limits.hybrid_batch_values,
+                        "hybrid_in_flight_batches": options.limits.hybrid_in_flight_batches,
+                        "hybrid_in_flight_bytes": options.limits.hybrid_in_flight_bytes,
+                        "decode_batch_values": options.limits.decode_batch_values,
+                        "decode_batch_bytes": options.limits.decode_batch_bytes,
+                        "decode_in_flight_batches": options.limits.decode_in_flight_batches,
+                        "decode_in_flight_bytes": options.limits.decode_in_flight_bytes,
+                        "spool_bytes": options.limits.spool_bytes,
+                    }
+                });
+            }
             serde_json::to_writer_pretty(&mut *stderr, &report)?;
             stderr.write_all(b"\n")?;
         }
@@ -3194,6 +3240,10 @@ fn run_automatic_filter<R: Read, W: Write, E: Write, M>(
     stderr: &mut E,
     capture: Option<RunTestCaptureHandle>,
 ) -> Result<ExitStatus, RunError> {
+    #[allow(
+        clippy::expect_used,
+        reason = "The selected automatic producer stores its proven prefix at plan construction."
+    )]
     let mut executor = AutomaticExecutor {
         plan,
         prefix: plan
@@ -3299,6 +3349,10 @@ fn run_hybrid_filter<R: Read, W: Write, E: Write>(
     stderr: &mut E,
     capture: Option<RunTestCaptureHandle>,
 ) -> Result<ExitStatus, RunError> {
+    #[allow(
+        clippy::expect_used,
+        reason = "The selected automatic producer stores its proven prefix at plan construction."
+    )]
     let mut executor = AutomaticExecutor {
         plan,
         prefix: plan
@@ -3463,7 +3517,10 @@ fn automatic_committed_reader<R: Read, W: Write, E: Write, M>(
         );
     }
     let input = NativeFormat::from_input(format)
-        .expect("input is committed")
+        .ok_or_else(|| FormatError::Parse {
+            format,
+            message: "missing committed input format".to_owned(),
+        })?
         .select_input(decode_options(options, format), InputRepresentation::Events)?
         .open(reader, identity);
     let parallel = (executor.hybrid_suffix.is_some() && parallel_worker_count() > 1).then_some(
@@ -3590,6 +3647,10 @@ impl HybridCollection {
         if plan.hybrid_preparation() == HybridPreparation::StableSortRuns {
             let in_flight_bytes = options.limits.hybrid_in_flight_bytes.max(1);
             let in_flight_batches = options.limits.hybrid_in_flight_batches.max(1);
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "The batch count is clamped to at least one immediately above."
+            )]
             let config = (
                 options.limits.hybrid_batch_values.max(1),
                 (in_flight_bytes / in_flight_batches).max(1),
@@ -3613,6 +3674,10 @@ impl HybridCollection {
             }
             Self::StableSort { pipeline, .. } => {
                 let bytes = estimate_value_bytes(&value).saturating_add(32);
+                #[allow(
+                    clippy::expect_used,
+                    reason = "The sort pipeline is installed on creation and replaced before more values are admitted."
+                )]
                 pipeline
                     .as_mut()
                     .expect("active hybrid sort pipeline")
@@ -3631,6 +3696,10 @@ impl HybridCollection {
                 StableSortPipelineObservations::default(),
             )),
             Self::StableSort { pipeline, config } => {
+                #[allow(
+                    clippy::expect_used,
+                    reason = "The active sort pipeline is taken only when finalizing this collection."
+                )]
                 let active = pipeline.take().expect("active hybrid sort pipeline");
                 let (values, observations) = active.finish().map_err(hybrid_pipeline_error)?;
                 *pipeline = Some(hybrid_sort_pipeline(*config));
@@ -3680,7 +3749,7 @@ fn runtime_spool_for(options: &RunOptions) -> RuntimeSpool {
             .unwrap_or(u64::MAX),
         maximum_depth: options.limits.depth,
         maximum_token_bytes: options.limits.token_bytes,
-        maximum_decoded_bytes: options.limits.preparation_memory_bytes as u64,
+        maximum_decoded_bytes: crate::byte_count(options.limits.preparation_memory_bytes),
         spool_directory: std::env::temp_dir(),
         allow_spool: options.capability_policy.filesystem,
     };
@@ -3737,10 +3806,10 @@ impl PrefixProbe {
         }
         let compatible = match replacement {
             SelectionReplacement::ArrayStart => {
-                matches!(self.prefix[boundary], PathComponent::Index(_))
+                matches!(self.prefix.get(boundary), Some(PathComponent::Index(_)))
             }
             SelectionReplacement::ObjectStart => {
-                matches!(self.prefix[boundary], PathComponent::Key(_))
+                matches!(self.prefix.get(boundary), Some(PathComponent::Key(_)))
             }
             SelectionReplacement::Scalar(_) | SelectionReplacement::Missing => false,
         };
@@ -3997,7 +4066,7 @@ impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
         self.prepare_root_storage(value_bytes, required_index_bytes)?;
         if new_key {
             let PathComponent::Key(key) = component else {
-                unreachable!("new object key requires a key path component")
+                return Err(invalid_automatic_event());
             };
             self.root_object_order
                 .try_reserve_exact(1)
@@ -4100,6 +4169,10 @@ impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
                 SelectionFallback::PresentEmptyObject { .. } => self.run_staged_item(
                     RuntimeSpoolItem::Base(Value::object(tq_core::Object::new())),
                 ),
+                #[allow(
+                    clippy::unreachable,
+                    reason = "Missing selections are handled before this replacement dispatch."
+                )]
                 SelectionFallback::Missing { .. } => unreachable!("missing handled above"),
             }
         } else if !spool.is_empty() {
@@ -4267,8 +4340,10 @@ impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
         record_bytes: usize,
     ) -> Result<(), RunError> {
         let target_length = self.prefix.len().saturating_add(1);
-        let target = path[..target_length].to_vec();
-        let relative = &path[target_length..];
+        let (target, relative) = path
+            .split_at_checked(target_length)
+            .ok_or_else(invalid_automatic_event)?;
+        let target = target.to_vec();
 
         if self
             .current
@@ -4308,7 +4383,7 @@ impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
                 .as_ref()
                 .is_some_and(|capture| capture.path == target)
             {
-                let capture = self.current.take().expect("capture was checked");
+                let capture = self.current.take().ok_or_else(invalid_automatic_event)?;
                 self.retention.completed_subtrees =
                     self.retention.completed_subtrees.saturating_add(1);
                 let mut used_bytes = capture.bytes;
@@ -4336,9 +4411,10 @@ impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
                 .saturating_add(build_node_path_bytes(relative)),
             0,
         )?;
+        let first = relative.first().ok_or_else(invalid_automatic_event)?;
         let capture = self.current.get_or_insert_with(|| Capture {
             path: target,
-            root: BuildNode::empty_for(&relative[0]),
+            root: BuildNode::empty_for(first),
             bytes: 0,
         });
         capture.bytes = capture.bytes.saturating_add(record_cost);
@@ -4380,7 +4456,10 @@ impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
         record_bytes: usize,
     ) -> Result<(), RunError> {
         let item_length = self.prefix.len().saturating_add(1);
-        let item = path[..item_length].to_vec();
+        let (item, relative) = path
+            .split_at_checked(item_length)
+            .ok_or_else(invalid_automatic_event)?;
+        let item = item.to_vec();
         if self
             .current_item
             .as_ref()
@@ -4391,10 +4470,14 @@ impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
         if self.current_item.is_none() {
             self.current_item = Some(item);
         }
-        let relative = &path[item_length..];
+
         self.accept_projection_value(path, value, record_bytes, item_length, relative)
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "This projection state transition shares path and retention accounting across direct and nested captures."
+    )]
     fn accept_projection_value(
         &mut self,
         path: &[PathComponent],
@@ -4417,7 +4500,7 @@ impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
             .projection
             .as_deref()
             .map(<[PathComponent]>::to_vec)
-            .expect("projection branch requires a projected path");
+            .ok_or_else(invalid_automatic_event)?;
         if path_kind_mismatch(relative, &projection) {
             if let Some(value) = value {
                 if self.root_active {
@@ -4469,7 +4552,9 @@ impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
         if !relative.starts_with(&projection) {
             return Ok(());
         }
-        let captured_path = &relative[projection.len()..];
+        let captured_path = relative
+            .get(projection.len()..)
+            .ok_or_else(invalid_automatic_event)?;
         let Some(value) = value else {
             return Ok(());
         };
@@ -4480,9 +4565,14 @@ impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
                 .saturating_add(build_node_path_bytes(captured_path)),
             0,
         )?;
+        let first = captured_path.first().ok_or_else(invalid_automatic_event)?;
+        let end = item_length
+            .checked_add(projection.len())
+            .ok_or_else(invalid_automatic_event)?;
+        let prefix = path.get(..end).ok_or_else(invalid_automatic_event)?;
         let capture = self.current.get_or_insert_with(|| Capture {
-            path: path[..item_length + projection.len()].to_vec(),
-            root: BuildNode::empty_for(&captured_path[0]),
+            path: prefix.to_vec(),
+            root: BuildNode::empty_for(first),
             bytes: 0,
         });
         capture.bytes = capture.bytes.saturating_add(record_cost);
@@ -4632,7 +4722,7 @@ impl<W: Write, E: Write, M> AutomaticExecutor<'_, W, E, M> {
         let (values, preparation) = self
             .collected
             .as_mut()
-            .expect("hybrid execution collects producer results")
+            .ok_or_else(invalid_automatic_event)?
             .finish_document()?;
         self.retention.sort_runs = self.retention.sort_runs.saturating_add(preparation.batches);
         self.retention.in_flight_batches_high_water = self
@@ -4775,12 +4865,16 @@ impl<W: Write, E: Write, M> SelectedRootSink for AutomaticExecutor<'_, W, E, M> 
         path: &[PathComponent],
         _replacement: SelectionReplacement,
     ) -> Result<(), Self::Error> {
-        let item_length = self.prefix.len() + 1;
-        let target = &path[..item_length];
+        let item_length = self
+            .prefix
+            .len()
+            .checked_add(1)
+            .ok_or("selection depth overflow")?;
+        let target = path.get(..item_length).ok_or("missing item path")?;
         let pending = self.current_item.as_deref().or_else(|| {
             self.current
                 .as_ref()
-                .map(|capture| &capture.path[..item_length])
+                .and_then(|capture| capture.path.get(..item_length))
         });
         if path.len() == item_length || pending.is_some_and(|pending| pending != target) {
             self.finish_pending_root_item().map_err(|error| {
@@ -4802,12 +4896,12 @@ impl<W: Write, E: Write, M> SelectedRootSink for AutomaticExecutor<'_, W, E, M> 
             } else if let Some(capture) = self.current.as_mut()
                 && path.starts_with(&capture.path)
             {
-                capture.root.clear_path(&path[capture.path.len()..]);
+                capture.root.clear_path(path.split_at(capture.path.len()).1);
             }
             if self
                 .projection
                 .as_ref()
-                .is_some_and(|projection| projection.starts_with(&path[item_length..]))
+                .is_some_and(|projection| projection.starts_with(path.split_at(item_length).1))
             {
                 self.deferred_item = None;
             }
@@ -4913,10 +5007,13 @@ impl BuildNode {
                         .map_err(|_| RunError::Resource("subtree-memory"))?;
                     values.resize_with(index.saturating_add(1), || Self::Missing);
                 }
-                if !tail.is_empty() && matches!(values[*index], Self::Missing) {
-                    values[*index] = Self::empty_for(&tail[0]);
+                let child = values.get_mut(*index).ok_or_else(invalid_automatic_event)?;
+                if let Some(first) = tail.first()
+                    && matches!(child, Self::Missing)
+                {
+                    *child = Self::empty_for(first);
                 }
-                values[*index].insert_bounded(tail, value, maximum_bytes, used_bytes)
+                child.insert_bounded(tail, value, maximum_bytes, used_bytes)
             }
             PathComponent::Key(key) => {
                 let Self::Object(values) = self else {
@@ -4924,7 +5021,7 @@ impl BuildNode {
                 };
                 let index = values.iter().position(|(candidate, _)| candidate == key);
                 let child = if let Some(index) = index {
-                    &mut values[index].1
+                    &mut values.get_mut(index).ok_or_else(invalid_automatic_event)?.1
                 } else {
                     charge_build_node_bytes(
                         used_bytes,
@@ -4935,10 +5032,12 @@ impl BuildNode {
                         .try_reserve_exact(1)
                         .map_err(|_| RunError::Resource("subtree-memory"))?;
                     values.push((Arc::clone(key), Self::Missing));
-                    &mut values.last_mut().expect("entry was pushed").1
+                    &mut values.last_mut().ok_or_else(invalid_automatic_event)?.1
                 };
-                if !tail.is_empty() && matches!(child, Self::Missing) {
-                    *child = Self::empty_for(&tail[0]);
+                if let Some(first) = tail.first()
+                    && matches!(child, Self::Missing)
+                {
+                    *child = Self::empty_for(first);
                 }
                 child.insert_bounded(tail, value, maximum_bytes, used_bytes)
             }
@@ -5220,7 +5319,7 @@ fn stream_reader_inner<R: Read, W: Write, E: Write>(
                     "TOON sequence input cannot currently be nested inside --stream".to_owned(),
                 )),
                 InputFormat::Auto | InputFormat::Json5 | InputFormat::JsonLines => {
-                    unreachable!("probe candidate")
+                    Err(RunError::Unsupported("invalid streaming probe candidate".to_owned()))
                 }
                 InputFormat::Csv | InputFormat::Tsv => Err(RunError::Unsupported(
                     "auto-detection selected delimited input, which cannot satisfy --stream"
@@ -5246,6 +5345,10 @@ fn stream_reader_inner<R: Read, W: Write, E: Write>(
         InputFormat::ToonSequence => Err(RunError::Unsupported(
             "TOON sequence input cannot currently be nested inside --stream".to_owned(),
         )),
+        #[allow(
+            clippy::unreachable,
+            reason = "JSON sequence observations are dispatched before stream decoding."
+        )]
         InputFormat::JsonSequence => unreachable!("handled before stream decoder selection"),
         InputFormat::Csv | InputFormat::Tsv => Err(RunError::Unsupported(
             "delimited input cannot satisfy --stream".to_owned(),
@@ -5269,7 +5372,13 @@ fn stream_projected_input<R: Read, W: Write, E: Write>(
         StructuredInput::Document(_)
         | StructuredInput::Proxy(_)
         | StructuredInput::Warning { .. } => {
-            unreachable!("native event projection emits values or failures")
+            #[allow(
+                clippy::unreachable,
+                reason = "The event projection was configured for values and parse failures."
+            )]
+            {
+                unreachable!("native event projection emits values or failures")
+            }
         }
     };
     project_committed_input(options, format, reader, identity, &mut emit).map(|_| ())
@@ -5367,7 +5476,10 @@ where
     use std::ops::ControlFlow;
     use tq_toon::EventConsumer;
 
-    let format = NativeFormat::from_input(format).expect("input is committed");
+    let format = NativeFormat::from_input(format).ok_or_else(|| FormatError::Parse {
+        format,
+        message: "missing committed input format".to_owned(),
+    })?;
     let staged_toon_events = requires_staged_toon_events(options, format.descriptor().input);
     if staged_toon_events {
         return project_staged_toon_input(options, format, reader, identity, emit);
@@ -5419,6 +5531,10 @@ where
                 projector.reset();
                 publish(StructuredInput::Failure(failure))
             }
+            #[allow(
+                clippy::unreachable,
+                reason = "The event representation cannot emit documents."
+            )]
             NativeInputObservation::Document(_) => unreachable!("event representation"),
         }
         .map(|()| ControlFlow::Continue(()))
@@ -5512,6 +5628,10 @@ where
                     }
                 }
             }
+            #[allow(
+                clippy::unreachable,
+                reason = "The document representation cannot emit structural events."
+            )]
             NativeInputObservation::Event(_) => unreachable!("document representation"),
         };
         if let Some(error) = execution_error.borrow_mut().take() {
@@ -5631,7 +5751,10 @@ fn native_source_documents(
         format
     };
     let mut input = NativeFormat::from_input(format)
-        .expect("input is committed")
+        .ok_or_else(|| FormatError::Parse {
+            format,
+            message: "missing committed input format".to_owned(),
+        })?
         .select_input(
             decode_options(options, format),
             InputRepresentation::Documents,
@@ -5647,6 +5770,10 @@ fn native_source_documents(
                     message: failure.message,
                 });
             }
+            #[allow(
+                clippy::unreachable,
+                reason = "The document representation cannot emit structural events."
+            )]
             NativeInputObservation::Event(_) => unreachable!("Document representation"),
         }
     }
@@ -5690,7 +5817,7 @@ impl<R: Read> Read for LimitedReader<R> {
         let allowed = usize::try_from(self.remaining)
             .unwrap_or(usize::MAX)
             .min(buffer.len());
-        let count = self.reader.read(&mut buffer[..allowed])?;
+        let count = self.reader.read(buffer.split_at_mut(allowed).0)?;
         self.remaining = self
             .remaining
             .saturating_sub(u64::try_from(count).unwrap_or(u64::MAX));
@@ -5820,6 +5947,10 @@ impl<'a, W: Write> ResultOutput<'a, W> {
         capture: Option<RunTestCaptureHandle>,
     ) -> Self {
         let palette = color_palette(options);
+        #[allow(
+            clippy::expect_used,
+            reason = "CLI validation has already checked the output format and its framing before writer construction."
+        )]
         Self {
             writer,
             options,
@@ -6249,10 +6380,7 @@ fn parse_external_arguments(options: &RunOptions) -> Result<BTreeMap<Arc<str>, V
     values.insert(Arc::from(INPUT_FILENAME), Value::string(input_filename));
     values.insert(
         Arc::from(INPUT_LINE_NUMBER),
-        Value::Number(
-            Number::parse(if options.null_input { "0" } else { "1" })
-                .expect("an admitted source line number"),
-        ),
+        Value::Number(Number::from_usize(usize::from(!options.null_input))),
     );
     Ok(values)
 }
@@ -6284,6 +6412,10 @@ fn decode_single_json(bytes: &[u8], identity: &str) -> Result<Value, RunError> {
             message: format!("{identity} requires exactly one JSON value"),
         }));
     }
+    #[allow(
+        clippy::expect_used,
+        reason = "The preceding check requires exactly one document."
+    )]
     Ok(documents.pop().expect("one document").value)
 }
 
@@ -6489,6 +6621,10 @@ fn produce_committed_remaining_reader<R: Read>(
                     })
                 }
                 StructuredInput::Failure(failure) => RemainingInputMessage::Failure(failure),
+                #[allow(
+                    clippy::unreachable,
+                    reason = "The native projection returns values or recoverable failures."
+                )]
                 _ => unreachable!("native projection supplies values and failures"),
             };
             // Wait for demand before decoding further. The pending request
@@ -6497,7 +6633,10 @@ fn produce_committed_remaining_reader<R: Read>(
         });
     }
     let selection = NativeFormat::from_input(format)
-        .expect("input is committed")
+        .ok_or_else(|| FormatError::Parse {
+            format,
+            message: "missing committed input format".to_owned(),
+        })?
         .select_input(
             decode_options(options, format),
             InputRepresentation::Documents,
@@ -6523,6 +6662,10 @@ fn produce_committed_remaining_reader<R: Read>(
                 }
                 continue;
             }
+            #[allow(
+                clippy::unreachable,
+                reason = "The document representation cannot emit structural events."
+            )]
             NativeInputObservation::Event(_) => unreachable!("Document representation"),
         };
         if !send_remaining(sender, keep_going) {
@@ -6630,7 +6773,13 @@ fn load_inputs<R: Read>(
                         &identity,
                         &mut |input| {
                             let StructuredInput::Value(value) = input else {
-                                unreachable!("validated source");
+                                #[allow(
+                                    clippy::unreachable,
+                                    reason = "Only validated raw slurp values enter this collector."
+                                )]
+                                {
+                                    unreachable!("validated source");
+                                }
                             };
                             documents.push(tq_formats::Document {
                                 value,
@@ -6694,7 +6843,10 @@ fn load_raw_slurp<R: Read>(
         &bytes,
         true,
     )?;
-    documents[0].line_number = line_number;
+    documents
+        .first_mut()
+        .ok_or_else(invalid_automatic_event)?
+        .line_number = line_number;
     Ok(LoadedInputs::Documents(documents))
 }
 
@@ -6737,6 +6889,10 @@ fn decode_json_sequence_recoverable(
     identity: &str,
     options: &RunOptions,
 ) -> Result<(Vec<tq_formats::Document>, Vec<String>), RunError> {
+    #[allow(
+        clippy::expect_used,
+        reason = "JSON sequence is a concrete input format with a native adapter."
+    )]
     let selection = NativeFormat::from_input(InputFormat::JsonSequence)
         .expect("JSON sequence input is a native format")
         .select_input(
@@ -6752,6 +6908,10 @@ fn decode_json_sequence_recoverable(
             NativeInputObservation::Failure(failure) => {
                 diagnostics.push(format!("JsonSequence input rejected: {}", failure.message));
             }
+            #[allow(
+                clippy::unreachable,
+                reason = "The document representation cannot emit structural events."
+            )]
             NativeInputObservation::Event(_) => unreachable!("Document representation"),
         }
     }
@@ -6851,8 +7011,10 @@ fn raw_documents(
             value: Value::string(line.trim_end_matches('\r')),
             identity: identity.clone(),
             format: InputFormat::Auto,
-            index: index as u64,
-            line_number: index as u64 + 1,
+            index: crate::byte_count(index),
+            line_number: crate::byte_count(index)
+                .checked_add(1)
+                .ok_or(RunError::Resource("line-number"))?,
         });
     }
     Ok(())
@@ -7055,6 +7217,10 @@ fn write_transcode_report(
         observations,
         resource_outcome,
     } = execution;
+    #[allow(
+        clippy::expect_used,
+        reason = "Only analysis with a transcode proof selects this execution plan."
+    )]
     let proof = analysis
         .transcode_proof
         .expect("transcode report carries a selected proof");
@@ -7166,14 +7332,28 @@ mod tests {
     use super::{
         AmbientModuleRoots, RunTestCapture, RunTestCaptureSnapshot, module_roots_with_ambient,
         prune_object_fields_in_place, record_document_observations, run_test_output_matches,
-        run_with_io,
     };
     use crate::{CapabilityPolicy, Command, ExecutionOverride, ExitStatus, parse_args};
     use tq_core::{PathComponent, Value, VmObservations};
 
+    // Share one instantiation of the runner across the different I/O fixtures.
+    // Specializing it for every fixture exceeds macOS's compact unwind limit.
+    fn run_fixture(
+        command: Command,
+        mut stdin: &mut (dyn Read + Send),
+        mut stdout: &mut dyn Write,
+        mut stderr: &mut dyn Write,
+    ) -> Result<ExitStatus, super::RunError> {
+        super::run_with_io(command, &mut stdin, &mut stdout, &mut stderr)
+    }
+
     struct NoRead;
 
     impl Read for NoRead {
+        #[allow(
+            clippy::panic_in_result_fn,
+            reason = "This sentinel must fail the test on any attempted read, even if an I/O error would be caught."
+        )]
         fn read(&mut self, _buffer: &mut [u8]) -> io::Result<usize> {
             panic!("compile failure must not read input")
         }
@@ -7187,7 +7367,7 @@ mod tests {
         let mut stdin = input;
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        let status = run_with_io(command, &mut stdin, &mut stdout, &mut stderr);
+        let status = run_fixture(command, &mut stdin, &mut stdout, &mut stderr);
         (status, stdout, stderr)
     }
 
@@ -7251,7 +7431,7 @@ mod tests {
         };
         let mut observations = Vec::new();
         record_document_observations(&observation_options(false, false), &mut observations, item);
-        assert_eq!(observations, [] as [tq_core::VmObservations; 0]);
+        assert_eq!(observations, <[tq_core::VmObservations; 0]>::default());
 
         let mut observations = Vec::new();
         record_document_observations(&observation_options(true, false), &mut observations, item);
@@ -7325,7 +7505,7 @@ mod tests {
         let mut stdin = input;
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        let status = run_with_io(command, &mut stdin, &mut stdout, &mut stderr);
+        let status = run_fixture(command, &mut stdin, &mut stdout, &mut stderr);
         (status, stdout, stderr)
     }
 
@@ -7384,7 +7564,7 @@ mod tests {
         let mut value = Value::object(object);
         let root_ptr = match &value {
             Value::Object(values) => Arc::as_ptr(values),
-            _ => unreachable!("test value is an object"),
+            _ => panic!("test value is an object"),
         };
         let paths = vec![
             vec![
@@ -7397,7 +7577,7 @@ mod tests {
         prune_object_fields_in_place(&mut value, &paths);
 
         let Value::Object(values) = &value else {
-            unreachable!("pruned value is an object")
+            panic!("pruned value is an object")
         };
         assert_eq!(Arc::as_ptr(values), root_ptr);
         assert_eq!(
@@ -7406,7 +7586,7 @@ mod tests {
         );
         let Value::Object(properties) = values.get("properties").expect("properties retained")
         else {
-            unreachable!("properties remains an object")
+            panic!("properties remains an object")
         };
         assert_eq!(
             properties.keys().map(AsRef::as_ref).collect::<Vec<&str>>(),
@@ -7417,7 +7597,7 @@ mod tests {
         let mut shared_copy = value;
         prune_object_fields_in_place(&mut shared_copy, &[vec![PathComponent::Key("id".into())]]);
         let Value::Object(values) = &shared_copy else {
-            unreachable!("shared value is an object")
+            panic!("shared value is an object")
         };
         assert!(values.contains_key("properties"));
         assert!(shared.shares_node_with(&shared_copy));
@@ -7451,13 +7631,13 @@ mod tests {
         );
 
         let Value::Object(values) = &value else {
-            unreachable!("pruned value is an object")
+            panic!("pruned value is an object")
         };
         let Value::Object(left) = values.get("a").expect("left branch retained") else {
-            unreachable!("left branch remains an object")
+            panic!("left branch remains an object")
         };
         let Value::Object(right) = values.get("b").expect("right branch retained") else {
-            unreachable!("right branch remains an object")
+            panic!("right branch remains an object")
         };
         assert_eq!(left.keys().map(AsRef::as_ref).collect::<Vec<&str>>(), ["x"]);
         assert_eq!(
@@ -7483,10 +7663,10 @@ mod tests {
             ],
         );
         let Value::Object(values) = complete else {
-            unreachable!("terminal-path value is an object")
+            panic!("terminal-path value is an object")
         };
         let Value::Object(left) = values.get("a").expect("terminal branch retained") else {
-            unreachable!("terminal branch remains an object")
+            panic!("terminal branch remains an object")
         };
         assert_eq!(
             left.keys().map(AsRef::as_ref).collect::<Vec<&str>>(),
@@ -7509,7 +7689,7 @@ mod tests {
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
         assert_eq!(output, b"[2,3]\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -7546,12 +7726,12 @@ mod tests {
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
         assert_eq!(output, b"1\n2\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
 
         let strict_path = permissive_json.to_str().unwrap();
         let (status, output, _) = execute(&[".", strict_path], b"");
         assert_eq!(status.unwrap_err().status(), ExitStatus::Input);
-        assert_eq!(output, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
 
         let (status, output, error) = execute(
             &[
@@ -7567,7 +7747,7 @@ mod tests {
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
         assert_eq!(output, b"3\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -7579,12 +7759,12 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
 
-        let failure = run_with_io(command, &mut input, &mut output, &mut error).unwrap_err();
+        let failure = run_fixture(command, &mut input, &mut output, &mut error).unwrap_err();
 
         assert_eq!(failure.status(), ExitStatus::Unsupported);
         assert!(failure.to_string().contains("JSON5"));
         assert!(failure.to_string().contains("document-at-a-time"));
-        assert_eq!(output, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
     }
 
     #[test]
@@ -7602,7 +7782,7 @@ mod tests {
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
         assert_eq!(output, b"[[\"a\"],2]\n[[\"a\"]]\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -7640,7 +7820,7 @@ mod tests {
                 output,
                 b"[[\"m\",\"a\",\"v\"],2]\n[[\"m\",\"a\",\"v\"]]\n[[\"m\",\"a\"]]\n[[\"m\"]]\n"
             );
-            assert_eq!(error, [] as [u8; 0]);
+            assert_eq!(error, <[u8; 0]>::default());
         }
     }
 
@@ -7657,7 +7837,7 @@ mod tests {
         let mut input = NoRead;
         let mut output = Vec::new();
         let mut error = Vec::new();
-        let failure = run_with_io(command, &mut input, &mut output, &mut error).unwrap_err();
+        let failure = run_fixture(command, &mut input, &mut output, &mut error).unwrap_err();
         assert_eq!(failure.status(), ExitStatus::Compile);
         assert!(failure.to_string().contains("TQ-RESOLVE-BUILTIN-001"));
         assert!(
@@ -7665,7 +7845,7 @@ mod tests {
                 .to_string()
                 .contains("unknown filter unknown_filter/0")
         );
-        assert_eq!(output, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
     }
 
     #[test]
@@ -7683,7 +7863,7 @@ mod tests {
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
         assert_eq!(output, b"[1]\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -7708,7 +7888,7 @@ mod tests {
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
         assert_eq!(output, b"[{\"case_id\":\"x\",\"evidence\":{\"x\":1}}]\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -7736,7 +7916,7 @@ mod tests {
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
         assert_eq!(output, b"[{\"case_id\":\"x\",\"evidence\":1}]\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -7753,7 +7933,7 @@ mod tests {
         let mut forced_output = Vec::new();
         let mut forced_explain = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut forced_output, &mut forced_explain).unwrap(),
+            run_fixture(command, &mut input, &mut forced_output, &mut forced_explain).unwrap(),
             ExitStatus::Success
         );
 
@@ -7775,7 +7955,7 @@ mod tests {
             br#"{"b":1,"a":2,"b":3}"#,
         );
         assert_eq!(status.unwrap_err().status(), ExitStatus::Input);
-        assert_eq!(output, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
         let explain: serde_json::Value = serde_json::from_slice(&explain).unwrap();
         assert_eq!(explain["execution"]["plan"], "transcode");
         assert_eq!(explain["execution"]["duplicate_policy"], "reject");
@@ -7801,17 +7981,17 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
         assert_eq!(output, b"\x1e1\n\x1e2\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
 
         let (status, output, error) =
             execute(&["--input-format", "json", "--unframed", "."], b"1 2");
         assert!(matches!(status, Err(super::RunError::Cardinality(_))));
-        assert_eq!(output, [] as [u8; 0]);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -7829,7 +8009,7 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
         let explain: serde_json::Value = serde_json::from_slice(&error).unwrap();
@@ -7874,7 +8054,7 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error)
+            run_fixture(command, &mut input, &mut output, &mut error)
                 .unwrap_err()
                 .status(),
             ExitStatus::Resource
@@ -7896,12 +8076,12 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error)
+            run_fixture(command, &mut input, &mut output, &mut error)
                 .unwrap_err()
                 .status(),
             ExitStatus::Resource
         );
-        assert_eq!(output, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
 
         for arguments in [
             ["--input-format", "json", "--output-format", "json", "."],
@@ -7927,7 +8107,7 @@ mod tests {
     fn ambient_builtins_are_denied_by_default_and_admitted_explicitly() {
         let (denied, output, error) = execute(&["--output-format", "json", "-c", "env"], b"null\n");
         assert!(denied.is_err());
-        assert_eq!(output, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
         let error = String::from_utf8(error).expect("UTF-8 stderr");
         assert_eq!(error, "", "run_with_io returns errors to its caller");
 
@@ -7937,8 +8117,8 @@ mod tests {
             let denied = denied.expect_err("platform access should be denied by default");
             assert_eq!(denied.status(), ExitStatus::Runtime);
             assert!(denied.to_string().contains("capability policy"));
-            assert_eq!(output, [] as [u8; 0]);
-            assert_eq!(error, [] as [u8; 0]);
+            assert_eq!(output, <[u8; 0]>::default());
+            assert_eq!(error, <[u8; 0]>::default());
         }
 
         let (allowed, output, error) = execute(
@@ -7953,7 +8133,7 @@ mod tests {
         );
         assert_eq!(allowed.unwrap(), ExitStatus::Success);
         assert_eq!(output, b"\"object\"\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
 
         let (allowed_variable, output, error) = execute(
             &[
@@ -7967,7 +8147,7 @@ mod tests {
         );
         assert_eq!(allowed_variable.unwrap(), ExitStatus::Success);
         assert_eq!(output, b"\"object\"\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
 
         let (platform, output, error) = execute(
             &[
@@ -7981,7 +8161,7 @@ mod tests {
         );
         assert_eq!(platform.unwrap(), ExitStatus::Success);
         assert_eq!(output, b"[\"<stdin>\",1,\"number\"]\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -7992,8 +8172,8 @@ mod tests {
         assert_eq!(denied.status(), ExitStatus::Runtime);
         assert!(denied.to_string().contains("capability policy"));
         assert!(!denied.to_string().contains("__tq_"));
-        assert_eq!(output, [] as [u8; 0]);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
+        assert_eq!(error, <[u8; 0]>::default());
 
         let (allowed, output, error) = execute(
             &[
@@ -8010,7 +8190,7 @@ mod tests {
         );
         assert_eq!(allowed.unwrap(), ExitStatus::Success);
         assert_eq!(output, b"\"object\"\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
 
         let (location, output, error) = execute(
             &[
@@ -8026,7 +8206,7 @@ mod tests {
         );
         assert_eq!(location.unwrap(), ExitStatus::Success);
         assert_eq!(output, b"{\"file\":\"<top-level>\",\"line\":1}\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
 
         let directory = tempfile::tempdir().unwrap();
         let filter = directory.path().join("location.jq");
@@ -8046,7 +8226,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(value["file"], filter.display().to_string());
         assert_eq!(value["line"], 2);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
 
         let module = directory.path().join("location.jq");
         fs::write(&module, b"def module_location:\n  $__loc__;\n").unwrap();
@@ -8069,7 +8249,7 @@ mod tests {
             module.canonicalize().unwrap().display().to_string()
         );
         assert_eq!(value["line"], 2);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
 
         let (stable, output, error) = execute(
             &[
@@ -8088,7 +8268,7 @@ mod tests {
             output,
             b"[{\"file\":\"<top-level>\",\"line\":1},\"object\"]\n[{\"file\":\"<top-level>\",\"line\":1},\"object\"]\n"
         );
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8112,8 +8292,8 @@ mod tests {
             automatic.1,
             b"[{\"file\":\"<top-level>\",\"line\":1},\"object\"]\n[{\"file\":\"<top-level>\",\"line\":1},\"object\"]\n"
         );
-        assert_eq!(automatic.2, [] as [u8; 0]);
-        assert_eq!(document.2, [] as [u8; 0]);
+        assert_eq!(automatic.2, <[u8; 0]>::default());
+        assert_eq!(document.2, <[u8; 0]>::default());
 
         let denied_arguments = [
             "--input-format",
@@ -8131,8 +8311,8 @@ mod tests {
             document.0.unwrap_err().status()
         );
         assert_eq!(automatic.1, document.1);
-        assert_eq!(automatic.2, [] as [u8; 0]);
-        assert_eq!(document.2, [] as [u8; 0]);
+        assert_eq!(automatic.2, <[u8; 0]>::default());
+        assert_eq!(document.2, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8151,8 +8331,8 @@ mod tests {
         );
         let failure = status.expect_err("internal argument names must be rejected");
         assert_ne!(failure.status(), ExitStatus::Success);
-        assert_eq!(output, [] as [u8; 0]);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8168,15 +8348,15 @@ mod tests {
         let mut input = NoRead;
         let mut output = Vec::new();
         let mut error = Vec::new();
-        let failure = run_with_io(command, &mut input, &mut output, &mut error).unwrap_err();
+        let failure = run_fixture(command, &mut input, &mut output, &mut error).unwrap_err();
         assert_eq!(failure.status(), ExitStatus::Usage);
         assert!(
             failure
                 .to_string()
                 .contains("environment access is disabled")
         );
-        assert_eq!(output, [] as [u8; 0]);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8185,11 +8365,11 @@ mod tests {
         let mut input = b"$ENV.TQ_EMBEDDED_RUN_TEST_SENTINEL\nnull\n\"present\"\n\n".as_slice();
         let mut output = Vec::new();
         let mut error = Vec::new();
-        let status = run_with_io(command, &mut input, &mut output, &mut error).unwrap();
+        let status = run_fixture(command, &mut input, &mut output, &mut error).unwrap();
         assert_eq!(status, ExitStatus::FalseOrNull);
         assert!(String::from_utf8_lossy(&output).contains("0 of 1 tests passed"));
         assert!(String::from_utf8_lossy(&output).contains("Expected \"present\""));
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8220,11 +8400,11 @@ mod tests {
             let mut input = Cursor::new(Vec::<u8>::new());
             let mut output = Vec::new();
             let mut error = Vec::new();
-            let result = run_with_io(command, &mut input, &mut output, &mut error)
+            let result = run_fixture(command, &mut input, &mut output, &mut error)
                 .expect_err("implicit module roots must be denied");
             assert!(result.to_string().contains("TQ-MODULE-ROOT-001"));
-            assert_eq!(output, [] as [u8; 0]);
-            assert_eq!(error, [] as [u8; 0]);
+            assert_eq!(output, <[u8; 0]>::default());
+            assert_eq!(error, <[u8; 0]>::default());
         }
     }
 
@@ -8310,11 +8490,11 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(explicit_run, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(explicit_run, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
         assert_eq!(output, b"42\n");
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[derive(Default)]
@@ -8382,7 +8562,7 @@ mod tests {
         let (status, stdout, stderr) = execute(&["."], b"name: Ada");
         assert_eq!(status.unwrap(), ExitStatus::Success);
         assert_eq!(stdout, b"name: Ada\n");
-        assert_eq!(stderr, [] as [u8; 0]);
+        assert_eq!(stderr, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8392,12 +8572,12 @@ mod tests {
         let mut output = FlushWriter::default();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
         assert_eq!(output.bytes, b"\x1ename: Ada\n");
         assert_eq!(output.flush_points.first(), Some(&output.bytes.len()));
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8414,8 +8594,8 @@ mod tests {
             assert_eq!(automatic.0.unwrap(), ExitStatus::Success);
             assert_eq!(document.0.unwrap(), ExitStatus::Success);
             assert_eq!(automatic.1, document.1);
-            assert_eq!(automatic.2, [] as [u8; 0]);
-            assert_eq!(document.2, [] as [u8; 0]);
+            assert_eq!(automatic.2, <[u8; 0]>::default());
+            assert_eq!(document.2, <[u8; 0]>::default());
         }
     }
 
@@ -8433,11 +8613,11 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
         assert!(input.reads < 16, "source was read {} times", input.reads);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8462,11 +8642,11 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
         assert!(input.reads < 16, "source was read {} times", input.reads);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8496,11 +8676,11 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
         assert!(input.reads < 16, "source was read {} times", input.reads);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8524,12 +8704,12 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
         assert_eq!(output, b"4000\n");
         assert!(input.reads < 16, "source was read {} times", input.reads);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8563,14 +8743,14 @@ mod tests {
             stdout,
             b"6\n42\n{\"kind\":\"test\",\"deps\":[],\"defs\":[\"twice/1\"]}\n"
         );
-        assert_eq!(stderr, [] as [u8; 0]);
+        assert_eq!(stderr, <[u8; 0]>::default());
 
         let cycle = ["-L", root.as_str(), "-n", "include \"a\"; ."];
         let (status, stdout, _) = execute(&cycle, b"must not be consumed");
         let error = status.unwrap_err().to_string();
         assert!(error.contains("cyclic module import"));
         assert!(error.contains("a.jq") && error.contains("b.jq"));
-        assert_eq!(stdout, [] as [u8; 0]);
+        assert_eq!(stdout, <[u8; 0]>::default());
 
         let escape = ["-L", root.as_str(), "-n", "include \"../outside\"; ."];
         let (status, _, _) = execute(&escape, b"");
@@ -8681,12 +8861,12 @@ mod tests {
         let mut output = FlushWriter::default();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
         assert_eq!(output.bytes, b"1\n2\n");
         assert_eq!(output.flush_points, [2, 4, 4]);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8703,7 +8883,7 @@ mod tests {
             let mut stdin = reader;
             let mut stdout = Vec::new();
             let mut stderr = FailingFlushWriter { bytes: Vec::new() };
-            let failed = run_with_io(command, &mut stdin, &mut stdout, &mut stderr).is_err();
+            let failed = run_fixture(command, &mut stdin, &mut stdout, &mut stderr).is_err();
             done_sender
                 .send(failed)
                 .expect("test receiver remains alive");
@@ -8730,10 +8910,10 @@ mod tests {
             let mut output = Vec::new();
             let mut error = Vec::new();
             assert_eq!(
-                run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+                run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
                 ExitStatus::Success
             );
-            assert_eq!(error, [] as [u8; 0]);
+            assert_eq!(error, <[u8; 0]>::default());
         }
     }
 
@@ -8745,7 +8925,7 @@ mod tests {
         );
         assert!(matches!(status, Err(super::RunError::Runtime(_))));
         assert_eq!(stdout, b"\x1e1\n");
-        assert_eq!(stderr, [] as [u8; 0]);
+        assert_eq!(stderr, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8808,7 +8988,7 @@ mod tests {
         let error = status.unwrap_err();
         assert_eq!(error.status(), ExitStatus::Input);
         assert!(matches!(error, super::RunError::Input(_)));
-        assert_eq!(stdout, [] as [u8; 0]);
+        assert_eq!(stdout, <[u8; 0]>::default());
         let stderr = String::from_utf8(stderr).unwrap();
         assert_eq!(stderr.matches("runtime error:").count(), 1);
         assert!(stderr.starts_with("tq: runtime error:"));
@@ -8825,8 +9005,8 @@ mod tests {
         let error = status.unwrap_err();
         assert_eq!(error.status(), ExitStatus::Runtime);
         assert!(matches!(error, super::RunError::Runtime(_)));
-        assert_eq!(stdout, [] as [u8; 0]);
-        assert_eq!(stderr, [] as [u8; 0]);
+        assert_eq!(stdout, <[u8; 0]>::default());
+        assert_eq!(stderr, <[u8; 0]>::default());
 
         let (status, stdout, stderr) = execute_with_override(
             &["--slurp", "-ijson", "-ojson", "-c", ". + 1"],
@@ -8836,8 +9016,8 @@ mod tests {
         let error = status.unwrap_err();
         assert_eq!(error.status(), ExitStatus::Runtime);
         assert!(matches!(error, super::RunError::Runtime(_)));
-        assert_eq!(stdout, [] as [u8; 0]);
-        assert_eq!(stderr, [] as [u8; 0]);
+        assert_eq!(stdout, <[u8; 0]>::default());
+        assert_eq!(stderr, <[u8; 0]>::default());
 
         let (status, stdout, stderr) = execute_with_override(
             &["-R", "--slurp", "-ojson", "-c", "error(\"single\")"],
@@ -8847,8 +9027,8 @@ mod tests {
         let error = status.unwrap_err();
         assert_eq!(error.status(), ExitStatus::Runtime);
         assert!(matches!(error, super::RunError::Runtime(_)));
-        assert_eq!(stdout, [] as [u8; 0]);
-        assert_eq!(stderr, [] as [u8; 0]);
+        assert_eq!(stdout, <[u8; 0]>::default());
+        assert_eq!(stderr, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8862,7 +9042,7 @@ mod tests {
         let without_e =
             execute_with_override(&arguments, b"\"x\"\n2\n", ExecutionOverride::Document);
         assert_eq!(without_e.0.unwrap(), ExitStatus::Success);
-        assert_eq!(without_e.1, [] as [u8; 0]);
+        assert_eq!(without_e.1, <[u8; 0]>::default());
         assert_single_runtime_diagnostic(&without_e.2);
 
         let with_e_arguments = [
@@ -8878,7 +9058,7 @@ mod tests {
             ExecutionOverride::Document,
         );
         assert_eq!(with_e.0.unwrap(), ExitStatus::NoResult);
-        assert_eq!(with_e.1, [] as [u8; 0]);
+        assert_eq!(with_e.1, <[u8; 0]>::default());
         assert_single_runtime_diagnostic(&with_e.2);
     }
 
@@ -8978,7 +9158,7 @@ mod tests {
             b"null",
         );
         assert_eq!(status.unwrap_err().status(), ExitStatus::Resource);
-        assert_eq!(stdout, [] as [u8; 0]);
+        assert_eq!(stdout, <[u8; 0]>::default());
     }
 
     #[test]
@@ -8996,7 +9176,7 @@ mod tests {
             b"[1]",
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
-        assert_ne!(stdout, [] as [u8; 0]);
+        assert_ne!(stdout, <[u8; 0]>::default());
         let report: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
         assert_eq!(report["execution"]["plan"], "events");
         assert_eq!(report["execution"]["input_detection"], "override:json");
@@ -9019,7 +9199,7 @@ mod tests {
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
         assert_eq!(stdout, b"1\n3\nnull\n");
-        assert_eq!(stderr, [] as [u8; 0]);
+        assert_eq!(stderr, <[u8; 0]>::default());
 
         let (status, stdout, stderr) = execute(
             &[
@@ -9034,7 +9214,7 @@ mod tests {
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
         assert_eq!(stdout, b"\"b\"\n");
-        assert_eq!(stderr, [] as [u8; 0]);
+        assert_eq!(stderr, <[u8; 0]>::default());
     }
 
     #[test]
@@ -9052,7 +9232,7 @@ mod tests {
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
         assert_eq!(stdout, b"1\n3\n");
-        assert_eq!(stderr, [] as [u8; 0]);
+        assert_eq!(stderr, <[u8; 0]>::default());
     }
 
     #[test]
@@ -9095,7 +9275,7 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
         assert_eq!(output, b"1\n3\n");
@@ -9129,7 +9309,7 @@ mod tests {
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
         assert_eq!(stdout, b"1\n2\n");
-        assert_eq!(stderr, [] as [u8; 0]);
+        assert_eq!(stderr, <[u8; 0]>::default());
     }
 
     #[test]
@@ -9172,8 +9352,8 @@ mod tests {
             status,
             Err(super::RunError::Resource("subtree-bytes"))
         ));
-        assert_eq!(stdout, [] as [u8; 0]);
-        assert_eq!(stderr, [] as [u8; 0]);
+        assert_eq!(stdout, <[u8; 0]>::default());
+        assert_eq!(stderr, <[u8; 0]>::default());
     }
 
     #[test]
@@ -9196,7 +9376,7 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
         let explain: serde_json::Value = serde_json::from_slice(&error).unwrap();
@@ -9253,8 +9433,8 @@ mod tests {
             );
             assert_eq!(automatic.0.unwrap(), document.0.unwrap());
             assert_eq!(automatic.1, document.1);
-            assert_eq!(automatic.2, [] as [u8; 0]);
-            assert_eq!(document.2, [] as [u8; 0]);
+            assert_eq!(automatic.2, <[u8; 0]>::default());
+            assert_eq!(document.2, <[u8; 0]>::default());
         }
     }
 
@@ -9265,7 +9445,7 @@ mod tests {
             br#"{"items":[{"x":1}]}"#,
         );
         assert_eq!(status.unwrap(), ExitStatus::Success);
-        assert_ne!(stdout, [] as [u8; 0]);
+        assert_ne!(stdout, <[u8; 0]>::default());
         let explain: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
         assert_eq!(explain["execution"]["plan"], "document");
         assert_eq!(
@@ -9342,7 +9522,7 @@ mod tests {
             br#"{"items":[{"value":2},{"value":1},"#,
         );
         assert_eq!(status.unwrap_err().status(), ExitStatus::Input);
-        assert_eq!(output, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
 
         let (status, output, _) = execute(
             &[
@@ -9356,7 +9536,7 @@ mod tests {
             input,
         );
         assert_eq!(status.unwrap_err().status(), ExitStatus::Resource);
-        assert_eq!(output, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
 
         let (status, output, _) = execute(
             &["-ijson", "-ojson", "-c", query],
@@ -9389,8 +9569,8 @@ mod tests {
                 execute_with_override(&arguments, input, ExecutionOverride::Document);
             assert_eq!(hybrid.0.unwrap(), document.0.unwrap());
             assert_eq!(hybrid.1, document.1);
-            assert_eq!(hybrid.2, [] as [u8; 0]);
-            assert_eq!(document.2, [] as [u8; 0]);
+            assert_eq!(hybrid.2, <[u8; 0]>::default());
+            assert_eq!(document.2, <[u8; 0]>::default());
         }
 
         let input = br#"{"items":{"value":1}}"#;
@@ -9532,7 +9712,7 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
         let explain: serde_json::Value = serde_json::from_slice(&error).unwrap();
@@ -9619,12 +9799,12 @@ mod tests {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error)
+            run_fixture(command, &mut input, &mut output, &mut error)
                 .unwrap_err()
                 .status(),
             ExitStatus::Resource
         );
-        assert_eq!(output, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
         let failed_report: serde_json::Value =
             serde_json::from_slice(&fs::read(failed_report_path).unwrap()).unwrap();
         assert_eq!(

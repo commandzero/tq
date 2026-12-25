@@ -263,8 +263,8 @@ fn path_with_component_bounded(
 fn alias_path_for_input(alias: &PathAlias, input_origin: &OriginToken) -> Path {
     let input_components = input_origin.path.components();
     let alias_components = alias.path.components();
-    if alias_components.starts_with(input_components) {
-        Path::new(alias_components[input_components.len()..].to_vec())
+    if let Some(relative) = alias_components.strip_prefix(input_components) {
+        Path::new(relative.to_vec())
     } else {
         Path::root()
     }
@@ -281,8 +281,9 @@ fn relative_alias_path(
     };
     let input_components = input_origin.path.components();
     let value_components = value_origin.path.components();
-    if input_origin.root == value_origin.root && value_components.starts_with(input_components) {
-        let relative = &value_components[input_components.len()..];
+    if input_origin.root == value_origin.root
+        && let Some(relative) = value_components.strip_prefix(input_components)
+    {
         if relative.len() > limits.path_stack {
             return Err(resource("path-stack"));
         }
@@ -311,6 +312,43 @@ fn fresh_origin(next_root: &mut u64) -> Result<OriginToken, VmError> {
     })
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Only entered frames recurse. Their depth is strictly below the VM call-stack limit."
+)]
+fn child_depth(depth: usize) -> usize {
+    depth + 1
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The current cursor identifies an element of an allocated non-ZST slice."
+)]
+fn following_index(index: usize) -> usize {
+    index + 1
+}
+
+fn advance_combination<T: AsRef<[Value]>>(
+    dimensions: &[T],
+    indices: &mut [usize],
+    current: &mut [Value],
+) -> bool {
+    for ((dimension, index), item) in dimensions.iter().zip(indices).zip(current).rev() {
+        let dimension = dimension.as_ref();
+        *index = following_index(*index);
+        if let Some(value) = dimension.get(*index) {
+            *item = value.clone();
+            return true;
+        }
+        *index = 0;
+        let Some(first) = dimension.first() else {
+            return false;
+        };
+        *item = first.clone();
+    }
+    false
+}
+
 fn charge_managed_step(
     observations: &mut VmObservations,
     limits: VmLimits,
@@ -324,7 +362,7 @@ fn charge_managed_step(
     if observations.steps >= limits.steps {
         return Err(resource("vm-steps"));
     }
-    observations.steps += 1;
+    observations.record_step();
     Ok(())
 }
 
@@ -438,7 +476,7 @@ pub(crate) fn evaluate_stream(
     evaluator.emit_node(bytecode.root(), input, variables, 0, &mut |result| {
         let mut observations = evaluator.observations.get();
         if result.is_ok() {
-            observations.results += 1;
+            observations.record_result();
             evaluator.observations.set(observations);
         }
         emit(result, observations)
@@ -1764,10 +1802,9 @@ fn schedule_sql_call(
             None
         }
         "INDEX" => {
-            if !(1..=2).contains(&arguments.len()) {
+            let Some((&key, _)) = arguments.split_last().filter(|_| arguments.len() <= 2) else {
                 return Some(Err(invalid("INDEX expects one or two arguments")));
-            }
-            let key = *arguments.last().expect("INDEX arity was checked");
+            };
             let cursor =
                 (arguments.len() == 1).then(|| iterate::ContainerCursor::new(input.clone()));
             if cursor.as_ref().is_some_and(|cursor| !cursor.is_container()) {
@@ -1798,6 +1835,10 @@ fn schedule_sql_call(
                     continuations: next_continuations,
                 });
             } else {
+                #[allow(
+                    clippy::indexing_slicing,
+                    reason = "INDEX accepts one or two arguments and only the two-argument form schedules this input."
+                )]
                 pending.push(GeneratorTask::Eval(GeneratorWork {
                     node: arguments[0],
                     input,
@@ -1813,6 +1854,10 @@ fn schedule_sql_call(
             if !(2..=4).contains(&arguments.len()) {
                 return Some(Err(invalid("JOIN expects two to four arguments")));
             }
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "JOIN arity was checked above. The two-argument form uses key one and longer forms use key two."
+            )]
             let key = if arguments.len() == 2 {
                 arguments[1]
             } else {
@@ -1834,6 +1879,10 @@ fn schedule_sql_call(
                 environment,
                 frames,
             });
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "JOIN arity was checked above. The two-argument form uses key one and longer forms use key two."
+            )]
             pending.push(GeneratorTask::Eval(GeneratorWork {
                 node: arguments[0],
                 input: index_input,
@@ -1938,7 +1987,7 @@ fn path_bind_candidate(bytecode: &Bytecode, node: u32) -> bool {
         if !active.insert(node) {
             return false;
         }
-        let result = match bytecode.instructions().get(node as usize) {
+        let result = match bytecode.instructions().get(crate::operand_index(node)) {
             Some(instruction) => match &instruction.operation {
                 Operation::Identity
                 | Operation::RecursiveDescent
@@ -1974,7 +2023,7 @@ fn path_bind_candidate(bytecode: &Bytecode, node: u32) -> bool {
                 }
                 Operation::UserCall { symbol, .. } => bytecode
                     .functions()
-                    .get(*symbol as usize)
+                    .get(crate::operand_index(*symbol))
                     .is_some_and(|function| visit(bytecode, function.body, memo, active)),
                 Operation::Call { name, .. } => bytecode
                     .string(*name)
@@ -1998,7 +2047,7 @@ fn path_candidate_with_aliases(
 ) -> bool {
     match bytecode
         .instructions()
-        .get(node as usize)
+        .get(crate::operand_index(node))
         .map(|instruction| &instruction.operation)
     {
         Some(Operation::Variable(index)) => bytecode
@@ -2043,7 +2092,7 @@ fn schedule_path_eval(
     pending: &mut Vec<GeneratorTask>,
     next_boundary: &mut u64,
 ) -> Option<Result<Value, VmError>> {
-    let operation = match bytecode.instructions().get(work.node as usize) {
+    let operation = match bytecode.instructions().get(crate::operand_index(work.node)) {
         Some(instruction) => instruction.operation.clone(),
         None => return Some(Err(invalid("path instruction missing"))),
     };
@@ -2310,7 +2359,7 @@ fn schedule_path_eval(
                 .iter()
                 .rev()
                 .find(|frame| frame.symbol == function)
-                .and_then(|frame| frame.filters.get(parameter as usize))
+                .and_then(|frame| frame.filters.get(crate::operand_index(parameter)))
                 .and_then(Clone::clone);
             let Some(argument) = argument else {
                 return Some(Err(invalid(
@@ -2436,7 +2485,7 @@ fn schedule_path_eval(
             None
         }
         Operation::UserCall { symbol, arguments } => {
-            let Some(function) = bytecode.functions().get(symbol as usize) else {
+            let Some(function) = bytecode.functions().get(crate::operand_index(symbol)) else {
                 return Some(Err(invalid("user function missing after validation")));
             };
             if arguments.len() != function.parameters.len() {
@@ -2459,8 +2508,11 @@ fn schedule_path_eval(
                 .position(|parameter| parameter.kind == ParameterKind::Value)
             {
                 let arguments: Arc<[u32]> = Arc::from(arguments);
+                let Some(&argument_node) = arguments.get(next) else {
+                    return Some(Err(invalid("missing path argument")));
+                };
                 let from_path =
-                    path_candidate_with_aliases(bytecode, arguments[next], &work.continuations);
+                    path_candidate_with_aliases(bytecode, argument_node, &work.continuations);
                 let mut continuations = work.continuations;
                 continuations.push(GeneratorContinuation::PathUserArgument {
                     symbol,
@@ -2477,7 +2529,7 @@ fn schedule_path_eval(
                 });
                 if from_path {
                     pending.push(GeneratorTask::PathEval(PathWork {
-                        node: arguments[next],
+                        node: argument_node,
                         input: work.input,
                         origin: work.origin.clone(),
                         prefix: work.prefix,
@@ -2487,7 +2539,7 @@ fn schedule_path_eval(
                     }));
                 } else {
                     pending.push(GeneratorTask::Eval(GeneratorWork {
-                        node: arguments[next],
+                        node: argument_node,
                         input: work.input,
                         origin: work.origin.clone(),
                         environment: work.environment,
@@ -2674,8 +2726,9 @@ fn schedule_bind_alternative(
             if observations.steps >= limits.steps {
                 return Err(resource("vm-steps"));
             }
-            observations.steps += 1;
-            observations.call_stack_high_water = observations.call_stack_high_water.max(depth + 1);
+            observations.record_step();
+            observations.call_stack_high_water =
+                observations.call_stack_high_water.max(child_depth(depth));
             Ok(())
         };
         match bind_pattern(
@@ -2825,13 +2878,17 @@ fn managed_subset_gap(bytecode: &Bytecode) -> Option<crate::Span> {
     let mut pending = vec![bytecode.root()];
     let mut seen = vec![false; bytecode.instructions().len()];
     while let Some(node) = pending.pop() {
-        let Some(instruction) = bytecode.instructions().get(node as usize) else {
+        let Some(instruction) = bytecode.instructions().get(crate::operand_index(node)) else {
             return bytecode
                 .instructions()
                 .first()
                 .map(|instruction| instruction.span);
         };
-        if std::mem::replace(&mut seen[node as usize], true) {
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "seen has one entry per instruction and the instruction lookup above succeeded."
+        )]
+        if std::mem::replace(&mut seen[crate::operand_index(node)], true) {
             continue;
         }
         if !managed_operation_supported(bytecode, &instruction.operation) {
@@ -2857,10 +2914,14 @@ fn reachable_user_call(bytecode: &Bytecode) -> bool {
     let mut pending = vec![bytecode.root()];
     let mut seen = vec![false; bytecode.instructions().len()];
     while let Some(node) = pending.pop() {
-        let Some(instruction) = bytecode.instructions().get(node as usize) else {
+        let Some(instruction) = bytecode.instructions().get(crate::operand_index(node)) else {
             continue;
         };
-        if std::mem::replace(&mut seen[node as usize], true) {
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "seen has one entry per instruction and the instruction lookup above succeeded."
+        )]
+        if std::mem::replace(&mut seen[crate::operand_index(node)], true) {
             continue;
         }
         if matches!(instruction.operation, Operation::UserCall { .. }) {
@@ -3044,7 +3105,12 @@ fn operation_children(bytecode: &Bytecode, operation: &Operation) -> Option<Vec<
         }
         Operation::UserCall { symbol, arguments } => {
             children.extend(arguments.iter().copied());
-            children.push(bytecode.functions().get(*symbol as usize)?.body);
+            children.push(
+                bytecode
+                    .functions()
+                    .get(crate::operand_index(*symbol))?
+                    .body,
+            );
         }
         Operation::Reduce {
             generator,
@@ -3238,11 +3304,15 @@ fn evaluate_generator_stream(
             let _ = emit(Err(resource("value-stack")), observations);
             break;
         }
-        observations.steps += 1;
+        observations.record_step();
         let mut delivered_from_path = false;
         let (mut work, delivered) = if let Some(work) = current.take() {
             (work, None)
         } else {
+            #[allow(
+                clippy::expect_used,
+                reason = "The loop requires current work or a pending task and the current branch was empty."
+            )]
             match pending.pop().expect("pending work is present") {
                 GeneratorTask::Eval(work) => (work, None),
                 GeneratorTask::InvokeBuiltin {
@@ -3285,7 +3355,7 @@ fn evaluate_generator_stream(
                             if observations.steps >= limits.steps {
                                 return Err(resource("vm-steps"));
                             }
-                            observations.steps += 1;
+                            observations.record_step();
                             Ok(())
                         };
                         let (scalar_result, getpath_path): (
@@ -3495,7 +3565,11 @@ fn evaluate_generator_stream(
                     frames,
                     continuations,
                 } => 'regex: {
-                    let flags_index = usize::from(matches!(name.as_ref(), "sub" | "gsub")) + 1;
+                    let flags_index = if matches!(name.as_ref(), "sub" | "gsub") {
+                        2
+                    } else {
+                        1
+                    };
                     let Some(pattern_value) = arguments.first() else {
                         break 'regex regex_error_work(
                             bytecode,
@@ -3759,6 +3833,10 @@ fn evaluate_generator_stream(
                                 }
                             }
                         }
+                        #[allow(
+                            clippy::unreachable,
+                            reason = "The regex shape check admits only the explicitly dispatched builtins."
+                        )]
                         _ => unreachable!("regex dispatch is exhaustive"),
                     }
                 }
@@ -3867,7 +3945,7 @@ fn evaluate_generator_stream(
                     match pull {
                         Ok(Some(stdlib::RegexPull::Span { start, end })) => 'split: {
                             let value = match stdlib::regex_split_piece(
-                                &input[copied..start],
+                                input.split_at(start).0.split_at(copied).1,
                                 limits,
                                 &checkpoint,
                             ) {
@@ -3918,7 +3996,7 @@ fn evaluate_generator_stream(
                         }
                         Ok(None) => 'split: {
                             let value = match stdlib::regex_split_piece(
-                                &input[copied..],
+                                input.split_at(copied).1,
                                 limits,
                                 &checkpoint,
                             ) {
@@ -4135,7 +4213,7 @@ fn evaluate_generator_stream(
                         if observations.steps >= limits.steps {
                             return Err(resource("vm-steps"));
                         }
-                        observations.steps += 1;
+                        observations.record_step();
                         Ok(())
                     };
                     match state.next(&mut charge) {
@@ -4195,10 +4273,10 @@ fn evaluate_generator_stream(
                     let Some(value) = values.get(next).cloned() else {
                         continue;
                     };
-                    if next + 1 < values.len() {
+                    if following_index(next) < values.len() {
                         pending.push(GeneratorTask::Iterate {
                             values,
-                            next: next + 1,
+                            next: following_index(next),
                             environment: Arc::clone(&environment),
                             frames: Arc::clone(&frames),
                             continuations: continuations.clone(),
@@ -4365,7 +4443,7 @@ fn evaluate_generator_stream(
                     if let Some(value) = inputs.get(next) {
                         pending.push(GeneratorTask::MapArray {
                             inputs: Arc::clone(&inputs),
-                            next: next + 1,
+                            next: following_index(next),
                             argument,
                             values: Rc::clone(&values),
                             first_only,
@@ -4424,7 +4502,7 @@ fn evaluate_generator_stream(
                     if let Some((key, value)) = entries.get(next) {
                         pending.push(GeneratorTask::MapObject {
                             entries: Arc::clone(&entries),
-                            next: next + 1,
+                            next: following_index(next),
                             argument,
                             values: Rc::clone(&values),
                             environment: Arc::clone(&environment),
@@ -4507,7 +4585,7 @@ fn evaluate_generator_stream(
                             Ok(callback_origin) => {
                                 pending.push(GeneratorTask::CollectSortKeys {
                                     values: Arc::clone(&values),
-                                    next: next + 1,
+                                    next: following_index(next),
                                     argument,
                                     keyed_values: Rc::clone(&keyed_values),
                                     mode,
@@ -5053,6 +5131,10 @@ fn evaluate_generator_stream(
                             Some(result),
                         )
                     } else {
+                        #[allow(
+                            clippy::expect_used,
+                            reason = "The target length was checked before borrowing the same unchanged assignment state."
+                        )]
                         let target = state
                             .borrow()
                             .targets
@@ -5124,7 +5206,13 @@ fn evaluate_generator_stream(
                     if accepted.get() {
                         continue;
                     }
-                    let Some(target) = state.borrow().targets.get(next - 1).cloned() else {
+                    let Some(target) = state
+                        .borrow()
+                        .targets
+                        .get(..next)
+                        .and_then(|prefix| prefix.last())
+                        .cloned()
+                    else {
                         continue;
                     };
                     let mut charge =
@@ -5409,7 +5497,7 @@ fn evaluate_generator_stream(
                     if let Some(value) = inputs.get(next).cloned() {
                         pending.push(GeneratorTask::WalkArray {
                             inputs,
-                            next: next + 1,
+                            next: following_index(next),
                             callback,
                             depth,
                             values: Rc::clone(&values),
@@ -5454,7 +5542,7 @@ fn evaluate_generator_stream(
                     if let Some((key, value)) = entries.get(next).cloned() {
                         pending.push(GeneratorTask::WalkObject {
                             entries,
-                            next: next + 1,
+                            next: following_index(next),
                             callback,
                             depth,
                             values: Rc::clone(&values),
@@ -5511,7 +5599,8 @@ fn evaluate_generator_stream(
         let value = if let Some(result) = delivered {
             Some(result)
         } else {
-            let Some(instruction) = bytecode.instructions().get(work.node as usize) else {
+            let Some(instruction) = bytecode.instructions().get(crate::operand_index(work.node))
+            else {
                 let _ = emit(
                     Err(invalid("tree instruction missing after validation")),
                     observations,
@@ -5533,7 +5622,7 @@ fn evaluate_generator_stream(
                     Some(
                         bytecode
                             .constants()
-                            .get(*index as usize)
+                            .get(crate::operand_index(*index))
                             .cloned()
                             .ok_or_else(|| invalid("literal missing after validation")),
                     )
@@ -5888,7 +5977,7 @@ fn evaluate_generator_stream(
                         .iter()
                         .rev()
                         .find(|frame| frame.symbol == *function)
-                        .and_then(|frame| frame.filters.get(*parameter as usize))
+                        .and_then(|frame| frame.filters.get(crate::operand_index(*parameter)))
                         .and_then(Clone::clone);
                     match argument {
                         Some(argument) => {
@@ -5965,7 +6054,11 @@ fn evaluate_generator_stream(
                         };
                     }
                     values.resize(arguments.len(), None);
-                    let first = order[0];
+                    let Some(&first_node) = order.first().and_then(|&slot| arguments.get(slot))
+                    else {
+                        let _ = emit(Err(invalid("missing first builtin argument")), observations);
+                        return observations;
+                    };
                     let mut continuations = std::mem::take(&mut work.continuations);
                     continuations.push(GeneratorContinuation::RegexArguments {
                         name,
@@ -5980,7 +6073,7 @@ fn evaluate_generator_stream(
                         frames: Arc::clone(&work.frames),
                     });
                     pending.push(GeneratorTask::Eval(GeneratorWork {
-                        node: arguments[first],
+                        node: first_node,
                         input: work.input.clone(),
                         origin: work.origin.clone(),
                         environment: Arc::clone(&work.environment),
@@ -6200,6 +6293,10 @@ fn evaluate_generator_stream(
                             }));
                             None
                         }
+                        #[allow(
+                            clippy::unreachable,
+                            reason = "The guard lists exactly the path builtin names handled above."
+                        )]
                         _ => unreachable!("path builtin guard is exhaustive"),
                     }
                 }
@@ -6209,6 +6306,10 @@ fn evaluate_generator_stream(
                             .string(*name)
                             .is_some_and(|name| scalar::supports(name, 0)) =>
                 {
+                    #[allow(
+                        clippy::expect_used,
+                        reason = "The match guard just resolved this immutable string and checked scalar support."
+                    )]
                     let name = bytecode.string(*name).expect("validated scalar name");
                     // Retain the charge for the InvokeBuiltin task avoided by this path.
                     if let Err(error) =
@@ -6288,6 +6389,10 @@ fn evaluate_generator_stream(
                         });
                         let mut continuations = std::mem::take(&mut work.continuations);
                         continuations.push(GeneratorContinuation::ArrayItem(values));
+                        #[allow(
+                            clippy::indexing_slicing,
+                            reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+                        )]
                         pending.push(GeneratorTask::Eval(GeneratorWork {
                             node: arguments[0],
                             input,
@@ -6313,7 +6418,12 @@ fn evaluate_generator_stream(
                         }
                         values.resize(arguments.len(), None);
                         let order = builtin_argument_order(&name, arguments.len());
-                        let first = order[0];
+                        let Some(&first_node) = order.first().and_then(|&slot| arguments.get(slot))
+                        else {
+                            let _ =
+                                emit(Err(invalid("missing first builtin argument")), observations);
+                            return observations;
+                        };
                         let mut continuations = std::mem::take(&mut work.continuations);
                         continuations.push(GeneratorContinuation::BuiltinArguments {
                             name,
@@ -6327,7 +6437,7 @@ fn evaluate_generator_stream(
                             frames: Arc::clone(&frames),
                         });
                         pending.push(GeneratorTask::Eval(GeneratorWork {
-                            node: arguments[first],
+                            node: first_node,
                             input,
                             origin,
                             environment,
@@ -6458,13 +6568,7 @@ fn evaluate_generator_stream(
                                         "input_line_number",
                                     )
                                 },
-                                |context| {
-                                    Ok(Value::Number(
-                                        Number::parse(&context.line_number.to_string()).expect(
-                                            "a source line number is an admitted exact integer",
-                                        ),
-                                    ))
-                                },
+                                |context| Ok(line_number_value(context.line_number)),
                             )
                     };
                     match value {
@@ -6518,7 +6622,13 @@ fn evaluate_generator_stream(
                     });
                     work.continuations
                         .push(GeneratorContinuation::AddItem(state));
-                    work.node = arguments[0];
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+                    )]
+                    {
+                        work.node = arguments[0];
+                    }
                     current = Some(work);
                     continue 'generator;
                 }
@@ -6583,7 +6693,13 @@ fn evaluate_generator_stream(
                     });
                     work.continuations
                         .push(GeneratorContinuation::PullConsumer { state });
-                    work.node = arguments[0];
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+                    )]
+                    {
+                        work.node = arguments[0];
+                    }
                     current = Some(work);
                     continue 'generator;
                 }
@@ -6597,24 +6713,18 @@ fn evaluate_generator_stream(
                         .string(*name)
                         .is_some_and(|name| name.as_ref() == "first")
                     {
-                        0_i64
+                        0_i32
                     } else {
-                        -1_i64
+                        -1_i32
                     };
-                    let index_value = Value::Number(
-                        Number::parse(&index.to_string())
-                            .expect("literal pull index is a valid number"),
-                    );
+                    let index_value = runtime_number(f64::from(index));
                     let mut result = access_index(&work.input, &index_value);
                     if result.is_ok() {
                         let mut charge =
                             || charge_managed_step(&mut observations, limits, cancellation, stop);
                         result_origin = match index_origin(
                             &work.input,
-                            #[allow(clippy::cast_precision_loss)]
-                            {
-                                index as f64
-                            },
+                            f64::from(index),
                             work.origin.as_ref(),
                             limits,
                             &mut charge,
@@ -6681,7 +6791,13 @@ fn evaluate_generator_stream(
                     let state = Rc::new(RefCell::new(generator::FromStreamState::new()));
                     work.continuations
                         .push(GeneratorContinuation::FromStreamItem(state));
-                    work.node = arguments[0];
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+                    )]
+                    {
+                        work.node = arguments[0];
+                    }
                     current = Some(work);
                     continue 'generator;
                 }
@@ -6695,7 +6811,13 @@ fn evaluate_generator_stream(
                         .push(GeneratorContinuation::TruncateStreamItem {
                             count: work.input.clone(),
                         });
-                    work.node = arguments[0];
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+                    )]
+                    {
+                        work.node = arguments[0];
+                    }
                     current = Some(work);
                     continue 'generator;
                 }
@@ -6857,6 +6979,10 @@ fn evaluate_generator_stream(
                     let entries = match scalar::bounded_to_entries(&work.input, limits, &mut charge)
                     {
                         Ok(Value::Array(entries)) => entries,
+                        #[allow(
+                            clippy::unreachable,
+                            reason = "The to_entries result constructor always wraps a vector in Value::Array."
+                        )]
                         Ok(_) => unreachable!("to_entries always returns an array"),
                         Err(error) => {
                             let _ = emit(Err(error), observations);
@@ -6966,6 +7092,10 @@ fn evaluate_generator_stream(
                         "group_by" => KeyedCollectionMode::Group,
                         "min_by" => KeyedCollectionMode::Min,
                         "max_by" => KeyedCollectionMode::Max,
+                        #[allow(
+                            clippy::unreachable,
+                            reason = "The collection mode guard lists precisely these builtin names."
+                        )]
                         _ => unreachable!("collection mode guard is exhaustive"),
                     };
                     match (arguments.first(), &work.input) {
@@ -7311,14 +7441,20 @@ fn evaluate_generator_stream(
                 break;
             }
             let Some(continuation) = work.continuations.pop() else {
-                observations.results += 1;
+                observations.record_result();
                 if !emit(result, observations) {
                     return observations;
                 }
                 break;
             };
             let Ok(value) = result.as_ref() else {
-                unreachable!("error handled before continuation dispatch")
+                #[allow(
+                    clippy::unreachable,
+                    reason = "Error results leave this branch before continuation dispatch."
+                )]
+                {
+                    unreachable!("error handled before continuation dispatch")
+                }
             };
             let value = value.clone();
             match continuation {
@@ -7607,9 +7743,9 @@ fn evaluate_generator_stream(
                         if observations.steps >= limits.steps {
                             return Err(resource("vm-steps"));
                         }
-                        observations.steps += 1;
+                        observations.record_step();
                         observations.call_stack_high_water =
-                            observations.call_stack_high_water.max(depth + 1);
+                            observations.call_stack_high_water.max(child_depth(depth));
                         Ok(())
                     };
                     if let Err(error) = bind_pattern(
@@ -7981,13 +8117,17 @@ fn evaluate_generator_stream(
                     prefix,
                     environment,
                 } => {
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "Conditional continuations are scheduled only for an existing branch in this immutable table."
+                    )]
                     let node = if value.is_truthy() {
                         branches[next].1
-                    } else if let Some((condition, _)) = branches.get(next + 1) {
+                    } else if let Some((condition, _)) = branches.get(following_index(next)) {
                         work.continuations
                             .push(GeneratorContinuation::PathConditional {
                                 branches: Arc::clone(&branches),
-                                next: next + 1,
+                                next: following_index(next),
                                 alternative,
                                 input: input.clone(),
                                 origin: origin.clone(),
@@ -8086,9 +8226,9 @@ fn evaluate_generator_stream(
                         if observations.steps >= limits.steps {
                             return Err(resource("vm-steps"));
                         }
-                        observations.steps += 1;
+                        observations.record_step();
                         observations.call_stack_high_water =
-                            observations.call_stack_high_water.max(depth + 1);
+                            observations.call_stack_high_water.max(child_depth(depth));
                         Ok(())
                     };
                     if let Err(error) = bind_pattern(
@@ -8223,9 +8363,9 @@ fn evaluate_generator_stream(
                         if observations.steps >= limits.steps {
                             return Err(resource("vm-steps"));
                         }
-                        observations.steps += 1;
+                        observations.record_step();
                         observations.call_stack_high_water =
-                            observations.call_stack_high_water.max(depth + 1);
+                            observations.call_stack_high_water.max(child_depth(depth));
                         Ok(())
                     };
                     if let Err(error) = bind_pattern(
@@ -8690,9 +8830,9 @@ fn evaluate_generator_stream(
                         if observations.steps >= limits.steps {
                             return Err(resource("vm-steps"));
                         }
-                        observations.steps += 1;
+                        observations.record_step();
                         observations.call_stack_high_water =
-                            observations.call_stack_high_water.max(depth + 1);
+                            observations.call_stack_high_water.max(child_depth(depth));
                         Ok(())
                     };
                     match bind_pattern(
@@ -8801,13 +8941,17 @@ fn evaluate_generator_stream(
                     origin,
                     environment,
                 } => {
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "Conditional continuations are scheduled only for an existing branch in this immutable table."
+                    )]
                     let node = if value.is_truthy() {
                         branches[next].1
-                    } else if next + 1 < branches.len() {
-                        let condition = branches[next + 1].0;
+                    } else if following_index(next) < branches.len() {
+                        let condition = branches[following_index(next)].0;
                         work.continuations.push(GeneratorContinuation::Conditional {
                             branches,
-                            next: next + 1,
+                            next: following_index(next),
                             alternative,
                             input: input.clone(),
                             origin: origin.clone(),
@@ -9160,7 +9304,13 @@ fn evaluate_generator_stream(
                             continue;
                         }
                     };
-                    pieces[slot] = Some(piece);
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "The slot is the segment index and pieces has exactly one entry per segment."
+                    )]
+                    {
+                        pieces[slot] = Some(piece);
+                    }
                     if let Some(next_result) = schedule_interpolation(
                         &segments,
                         next,
@@ -9230,7 +9380,12 @@ fn evaluate_generator_stream(
                     };
                     *slot_value = Some(value);
                     if next < order.len() {
-                        let argument = order[next];
+                        let Some(&argument_node) =
+                            order.get(next).and_then(|&slot| arguments.get(slot))
+                        else {
+                            result = Err(invalid("missing builtin argument"));
+                            continue;
+                        };
                         work.continuations
                             .push(GeneratorContinuation::RegexArguments {
                                 name,
@@ -9245,7 +9400,7 @@ fn evaluate_generator_stream(
                                 frames: Arc::clone(&frames),
                             });
                         pending.push(GeneratorTask::Eval(GeneratorWork {
-                            node: arguments[argument],
+                            node: argument_node,
                             input,
                             origin,
                             environment,
@@ -9283,7 +9438,8 @@ fn evaluate_generator_stream(
                     mut bindings,
                     from_path,
                 } => {
-                    let Some(function) = bytecode.functions().get(symbol as usize) else {
+                    let Some(function) = bytecode.functions().get(crate::operand_index(symbol))
+                    else {
                         result = Err(invalid("user function missing after validation"));
                         continue;
                     };
@@ -9383,10 +9539,14 @@ fn evaluate_generator_stream(
                         .get(next_value)
                         .is_some_and(|parameter| parameter.kind == ParameterKind::Value)
                     {
+                        let Some(&argument_node) = arguments.get(next_value) else {
+                            result = Err(invalid("missing path argument"));
+                            continue;
+                        };
                         let mut next_continuations = work.continuations;
                         let from_path = path_candidate_with_aliases(
                             bytecode,
-                            arguments[next_value],
+                            argument_node,
                             &next_continuations,
                         );
                         next_continuations.push(GeneratorContinuation::PathUserArgument {
@@ -9404,7 +9564,7 @@ fn evaluate_generator_stream(
                         });
                         if from_path {
                             pending.push(GeneratorTask::PathEval(PathWork {
-                                node: arguments[next_value],
+                                node: argument_node,
                                 input,
                                 origin: input_origin.clone(),
                                 prefix,
@@ -9414,7 +9574,7 @@ fn evaluate_generator_stream(
                             }));
                         } else {
                             pending.push(GeneratorTask::Eval(GeneratorWork {
-                                node: arguments[next_value],
+                                node: argument_node,
                                 input,
                                 origin: input_origin.clone(),
                                 environment: caller_environment,
@@ -9718,7 +9878,12 @@ fn evaluate_generator_stream(
                     };
                     *slot_value = Some(value);
                     if next < order.len() {
-                        let argument = order[next];
+                        let Some(&argument_node) =
+                            order.get(next).and_then(|&slot| arguments.get(slot))
+                        else {
+                            result = Err(invalid("missing builtin argument"));
+                            continue;
+                        };
                         work.continuations
                             .push(GeneratorContinuation::BuiltinArguments {
                                 name,
@@ -9732,7 +9897,7 @@ fn evaluate_generator_stream(
                                 frames: Arc::clone(&frames),
                             });
                         pending.push(GeneratorTask::Eval(GeneratorWork {
-                            node: arguments[argument],
+                            node: argument_node,
                             input,
                             origin,
                             environment,
@@ -9768,7 +9933,8 @@ fn evaluate_generator_stream(
                     mut bindings,
                     input_origin,
                 } => {
-                    let Some(function) = bytecode.functions().get(symbol as usize) else {
+                    let Some(function) = bytecode.functions().get(crate::operand_index(symbol))
+                    else {
                         result = Err(invalid("user function missing after validation"));
                         continue;
                     };
@@ -9806,7 +9972,7 @@ fn evaluate_generator_stream(
                     if let Some(next_result) = schedule_user_call(
                         symbol,
                         arguments,
-                        next + 1,
+                        following_index(next),
                         input,
                         input_origin,
                         caller_environment,
@@ -10023,21 +10189,27 @@ fn schedule_user_call(
     call_limit: usize,
     pending: &mut Vec<GeneratorTask>,
 ) -> Option<Result<Value, VmError>> {
-    let Some(function) = bytecode.functions().get(symbol as usize) else {
+    let Some(function) = bytecode.functions().get(crate::operand_index(symbol)) else {
         return Some(Err(invalid("user function missing after validation")));
     };
     if arguments.len() != function.parameters.len() {
         return Some(Err(invalid("user function arity changed after validation")));
     }
     while let Some(parameter) = function.parameters.get(next) {
+        let Some(&argument) = arguments.get(next) else {
+            return Some(Err(invalid("missing user argument")));
+        };
         match parameter.kind {
             ParameterKind::Filter => {
-                filters[next] = Some(FilterArgument {
-                    node: arguments[next],
+                let Some(filter) = filters.get_mut(next) else {
+                    return Some(Err(invalid("missing filter slot")));
+                };
+                *filter = Some(FilterArgument {
+                    node: argument,
                     environment: Arc::clone(&caller_environment),
                     frames: Arc::clone(&caller_frames),
                 });
-                next += 1;
+                next = following_index(next);
             }
             ParameterKind::Value => {
                 continuations.push(GeneratorContinuation::UserArgument {
@@ -10052,15 +10224,7 @@ fn schedule_user_call(
                     bindings,
                 });
                 pending.push(GeneratorTask::Eval(GeneratorWork {
-                    node: continuations
-                        .last()
-                        .and_then(|continuation| match continuation {
-                            GeneratorContinuation::UserArgument {
-                                arguments, next, ..
-                            } => arguments.get(*next).copied(),
-                            _ => None,
-                        })
-                        .expect("just-pushed user argument is structurally complete"),
+                    node: argument,
                     input,
                     origin: input_origin.clone(),
                     environment: caller_environment,
@@ -10097,7 +10261,7 @@ fn schedule_user_call(
 )]
 fn schedule_interpolation(
     segments: &Arc<[InterpolationOperand]>,
-    mut next: usize,
+    next: usize,
     mut pieces: Vec<Option<Arc<str>>>,
     input: Value,
     environment: Arc<LexicalEnvironment>,
@@ -10107,14 +10271,16 @@ fn schedule_interpolation(
     output_limit: usize,
     pending: &mut Vec<GeneratorTask>,
 ) -> Option<Result<Value, VmError>> {
-    while next > 0 {
-        next -= 1;
-        match &segments[next] {
+    for (next, segment) in segments.iter().enumerate().take(next).rev() {
+        match segment {
             InterpolationOperand::Literal(index) => {
                 let Some(value) = bytecode.string(*index) else {
                     return Some(Err(invalid("string missing after validation")));
                 };
-                pieces[next] = Some(Arc::clone(value));
+                let Some(piece) = pieces.get_mut(next) else {
+                    return Some(Err(invalid("missing interpolation slot")));
+                };
+                *piece = Some(Arc::clone(value));
             }
             InterpolationOperand::Expression(node) => {
                 let node = *node;
@@ -10161,7 +10327,7 @@ fn interpolation_pieces(
 ) -> Result<Vec<Option<Arc<str>>>, VmError> {
     let mut pieces = vec![None; segments.len()];
     let mut literal_bytes = 0_usize;
-    for (slot, segment) in segments.iter().enumerate() {
+    for (piece, segment) in pieces.iter_mut().zip(segments) {
         let InterpolationOperand::Literal(index) = segment else {
             continue;
         };
@@ -10172,7 +10338,7 @@ fn interpolation_pieces(
             .checked_add(value.len())
             .filter(|bytes| *bytes <= output_limit)
             .ok_or_else(|| resource("output-bytes"))?;
-        pieces[slot] = Some(Arc::clone(value));
+        *piece = Some(Arc::clone(value));
     }
     Ok(pieces)
 }
@@ -10196,7 +10362,9 @@ fn interpolation_remaining(
     pieces: &[Option<Arc<str>>],
     output_limit: usize,
 ) -> Result<usize, VmError> {
-    interpolation_capacity(pieces, output_limit).map(|used| output_limit - used)
+    output_limit
+        .checked_sub(interpolation_capacity(pieces, output_limit)?)
+        .ok_or_else(|| resource("output-bytes"))
 }
 
 fn generator_builtin(
@@ -10277,10 +10445,10 @@ fn debug_effect(value: &Value, output_limit: usize) -> Result<Vec<u8>, VmError> 
     const PREFIX: &str = "[\"DEBUG:\",";
     const SUFFIX: &str = "]\n";
     let overhead = PREFIX.len().saturating_add(SUFFIX.len());
-    if output_limit < overhead {
-        return Err(resource("output-bytes"));
-    }
-    let Value::String(encoded) = format::apply("@json", value, output_limit - overhead)? else {
+    let available = output_limit
+        .checked_sub(overhead)
+        .ok_or_else(|| resource("output-bytes"))?;
+    let Value::String(encoded) = format::apply("@json", value, available)? else {
         return Err(invalid("JSON debug encoding did not produce a string"));
     };
     let total = overhead.saturating_add(encoded.len());
@@ -10325,6 +10493,10 @@ fn halt_status(value: &Value) -> Result<u8, VmError> {
         return Ok(u8::MAX);
     }
     let status = value.trunc() % 256.0;
+    #[allow(
+        clippy::as_conversions,
+        reason = "The nonnegative finite status was truncated and reduced modulo 256."
+    )]
     Ok(status as u8)
 }
 
@@ -10541,8 +10713,9 @@ impl Evaluator<'_> {
         if observations.steps >= self.limits.steps {
             return Err(resource("vm-steps"));
         }
-        observations.steps += 1;
-        observations.call_stack_high_water = observations.call_stack_high_water.max(depth + 1);
+        observations.record_step();
+        observations.call_stack_high_water =
+            observations.call_stack_high_water.max(child_depth(depth));
         self.observations.set(observations);
         Ok(())
     }
@@ -10559,7 +10732,7 @@ impl Evaluator<'_> {
         depth: usize,
         emit: &mut dyn FnMut(Result<Value, VmError>) -> bool,
     ) -> bool {
-        let Some(instruction) = self.bytecode.instructions().get(node as usize) else {
+        let Some(instruction) = self.bytecode.instructions().get(crate::operand_index(node)) else {
             return emit(Err(invalid("tree instruction missing after validation")));
         };
         let operation = instruction.operation.clone();
@@ -10576,21 +10749,29 @@ impl Evaluator<'_> {
                     Ok(key) => Arc::clone(key),
                     Err(error) => return emit(Err(error)),
                 };
-                self.emit_node(base, input, environment, depth + 1, &mut |result| {
-                    emit(result.and_then(|value| access_field(&value, &key)))
-                })
+                self.emit_node(
+                    base,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |result| emit(result.and_then(|value| access_field(&value, &key))),
+                )
             }
             Operation::AccessIndex { base, index } => {
                 if let Err(error) = self.enter(depth) {
                     return emit(Err(error));
                 }
-                self.emit_node(base, input, environment, depth + 1, &mut |base| {
+                self.emit_node(base, input, environment, child_depth(depth), &mut |base| {
                     let Ok(base) = base else {
                         return emit(base);
                     };
-                    self.emit_node(index, input, environment, depth + 1, &mut |index| {
-                        emit(index.and_then(|index| access_index(&base, &index)))
-                    })
+                    self.emit_node(
+                        index,
+                        input,
+                        environment,
+                        child_depth(depth),
+                        &mut |index| emit(index.and_then(|index| access_index(&base, &index))),
+                    )
                 })
             }
             Operation::Iterate(base) => {
@@ -10601,7 +10782,7 @@ impl Evaluator<'_> {
                     base,
                     input,
                     environment,
-                    depth + 1,
+                    child_depth(depth),
                     &mut |base| match base {
                         Ok(Value::Array(values)) => {
                             for value in values.iter().cloned() {
@@ -10632,7 +10813,7 @@ impl Evaluator<'_> {
                     child,
                     input,
                     environment,
-                    depth + 1,
+                    child_depth(depth),
                     &mut |result| match result {
                         Err(error) if is_optional_suppressible(&error) => true,
                         result => emit(result),
@@ -10643,11 +10824,11 @@ impl Evaluator<'_> {
                 if let Err(error) = self.enter(depth) {
                     return emit(Err(error));
                 }
-                self.emit_node(left, input, environment, depth + 1, &mut |left| {
+                self.emit_node(left, input, environment, child_depth(depth), &mut |left| {
                     let Ok(left) = left else {
                         return emit(left);
                     };
-                    self.emit_node(right, &left, environment, depth + 1, emit)
+                    self.emit_node(right, &left, environment, child_depth(depth), emit)
                 })
             }
             Operation::Comma { left, right } => {
@@ -10655,20 +10836,31 @@ impl Evaluator<'_> {
                     return emit(Err(error));
                 }
                 let mut failed = false;
-                let keep_going =
-                    self.emit_node(left, input, environment, depth + 1, &mut |result| {
+                let keep_going = self.emit_node(
+                    left,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |result| {
                         failed |= result.is_err();
                         emit(result)
-                    });
-                keep_going && !failed && self.emit_node(right, input, environment, depth + 1, emit)
+                    },
+                );
+                keep_going
+                    && !failed
+                    && self.emit_node(right, input, environment, child_depth(depth), emit)
             }
             Operation::Unary { operator, child } => {
                 if let Err(error) = self.enter(depth) {
                     return emit(Err(error));
                 }
-                self.emit_node(child, input, environment, depth + 1, &mut |result| {
-                    emit(result.and_then(|value| unary(operator, &value)))
-                })
+                self.emit_node(
+                    child,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |result| emit(result.and_then(|value| unary(operator, &value))),
+                )
             }
             Operation::Binary {
                 operator,
@@ -10680,21 +10872,30 @@ impl Evaluator<'_> {
                 }
                 if operator == BinaryOperator::Alternative {
                     let mut accepted = false;
-                    let keep_going =
-                        self.emit_node(left, input, environment, depth + 1, &mut |result| {
-                            match result {
-                                Ok(value) if value.is_truthy() => {
-                                    accepted = true;
-                                    emit(Ok(value))
-                                }
-                                Ok(_) | Err(_) => true,
+                    let keep_going = self.emit_node(
+                        left,
+                        input,
+                        environment,
+                        child_depth(depth),
+                        &mut |result| match result {
+                            Ok(value) if value.is_truthy() => {
+                                accepted = true;
+                                emit(Ok(value))
                             }
-                        });
+                            Ok(_) | Err(_) => true,
+                        },
+                    );
                     return keep_going
                         && (accepted
-                            || self.emit_node(right, input, environment, depth + 1, emit));
+                            || self.emit_node(
+                                right,
+                                input,
+                                environment,
+                                child_depth(depth),
+                                emit,
+                            ));
                 }
-                self.emit_node(left, input, environment, depth + 1, &mut |left| {
+                self.emit_node(left, input, environment, child_depth(depth), &mut |left| {
                     let Ok(left) = left else {
                         return emit(left);
                     };
@@ -10709,7 +10910,7 @@ impl Evaluator<'_> {
                             right,
                             input,
                             environment,
-                            depth + 1,
+                            child_depth(depth),
                             &mut |right| emit(right.map(|value| Value::Bool(value.is_truthy()))),
                         );
                     }
@@ -10717,7 +10918,7 @@ impl Evaluator<'_> {
                         right,
                         input,
                         environment,
-                        depth + 1,
+                        child_depth(depth),
                         &mut |right| match right {
                             Ok(right) => emit(binary_value(operator, &left, &right)),
                             Err(error) => emit(Err(error)),
@@ -10738,7 +10939,7 @@ impl Evaluator<'_> {
                     alternative,
                     input,
                     environment,
-                    depth + 1,
+                    child_depth(depth),
                     emit,
                 )
             }
@@ -10750,24 +10951,30 @@ impl Evaluator<'_> {
                 if let Err(error) = self.enter(depth) {
                     return emit(Err(error));
                 }
-                self.emit_node(value, input, environment, depth + 1, &mut |value| {
-                    let Ok(value) = value else {
-                        return emit(value);
-                    };
-                    let mut nested = environment.clone();
-                    let mut charge = |pattern_depth| self.enter(pattern_depth);
-                    if let Err(error) = bind_pattern(
-                        self.bytecode,
-                        &pattern,
-                        &value,
-                        &mut nested,
-                        depth.saturating_add(1),
-                        &mut charge,
-                    ) {
-                        return emit(Err(error));
-                    }
-                    self.emit_node(body, input, &nested, depth + 1, emit)
-                })
+                self.emit_node(
+                    value,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |value| {
+                        let Ok(value) = value else {
+                            return emit(value);
+                        };
+                        let mut nested = environment.clone();
+                        let mut charge = |pattern_depth| self.enter(pattern_depth);
+                        if let Err(error) = bind_pattern(
+                            self.bytecode,
+                            &pattern,
+                            &value,
+                            &mut nested,
+                            depth.saturating_add(1),
+                            &mut charge,
+                        ) {
+                            return emit(Err(error));
+                        }
+                        self.emit_node(body, input, &nested, child_depth(depth), emit)
+                    },
+                )
             }
             Operation::BindAlternatives {
                 value,
@@ -10777,20 +10984,26 @@ impl Evaluator<'_> {
                 if let Err(error) = self.enter(depth) {
                     return emit(Err(error));
                 }
-                self.emit_node(value, input, environment, depth + 1, &mut |value| {
-                    let Ok(value) = value else {
-                        return emit(value);
-                    };
-                    self.emit_bind_alternatives(
-                        &patterns,
-                        &value,
-                        input,
-                        body,
-                        environment,
-                        depth,
-                        emit,
-                    )
-                })
+                self.emit_node(
+                    value,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |value| {
+                        let Ok(value) = value else {
+                            return emit(value);
+                        };
+                        self.emit_bind_alternatives(
+                            &patterns,
+                            &value,
+                            input,
+                            body,
+                            environment,
+                            depth,
+                            emit,
+                        )
+                    },
+                )
             }
             Operation::Reduce {
                 generator,
@@ -10835,7 +11048,7 @@ impl Evaluator<'_> {
                     expression,
                     input,
                     environment,
-                    depth + 1,
+                    child_depth(depth),
                     &mut |result| match result {
                         Ok(value) => emit(Ok(value)),
                         Err(error) if is_catchable_error(&error) => catch.is_none_or(|catch| {
@@ -10843,7 +11056,7 @@ impl Evaluator<'_> {
                                 catch,
                                 &catch_value(&error),
                                 environment,
-                                depth + 1,
+                                child_depth(depth),
                                 emit,
                             )
                         }),
@@ -10852,13 +11065,19 @@ impl Evaluator<'_> {
                 )
             }
             Operation::Label { symbol, body } => {
-                self.emit_node(body, input, environment, depth + 1, &mut |result| {
-                    if matches!(result, Err(VmError::Break { label }) if label == symbol) {
-                        false
-                    } else {
-                        emit(result)
-                    }
-                });
+                self.emit_node(
+                    body,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |result| {
+                        if matches!(result, Err(VmError::Break { label }) if label == symbol) {
+                            false
+                        } else {
+                            emit(result)
+                        }
+                    },
+                );
                 true
             }
             Operation::Break(symbol) => emit(Err(VmError::Break { label: symbol })),
@@ -10872,19 +11091,25 @@ impl Evaluator<'_> {
                         if let Err(error) = self.enter(depth) {
                             return emit(Err(error));
                         }
-                        self.emit_sql_in(&arguments, input, environment, depth + 1, emit)
+                        self.emit_sql_in(&arguments, input, environment, child_depth(depth), emit)
                     }
                     "combinations" => {
                         if let Err(error) = self.enter(depth) {
                             return emit(Err(error));
                         }
-                        self.emit_combinations(&arguments, input, environment, depth + 1, emit)
+                        self.emit_combinations(
+                            &arguments,
+                            input,
+                            environment,
+                            child_depth(depth),
+                            emit,
+                        )
                     }
                     "JOIN" => {
                         if let Err(error) = self.enter(depth) {
                             return emit(Err(error));
                         }
-                        self.emit_sql_join(&arguments, input, environment, depth + 1, emit)
+                        self.emit_sql_join(&arguments, input, environment, child_depth(depth), emit)
                     }
                     "empty" => self
                         .enter(depth)
@@ -10894,7 +11119,7 @@ impl Evaluator<'_> {
                         &arguments,
                         input,
                         environment,
-                        depth + 1,
+                        child_depth(depth),
                         emit,
                     ),
                     "select" => {
@@ -10904,19 +11129,23 @@ impl Evaluator<'_> {
                         let Some(argument) = arguments.first() else {
                             return emit(Err(invalid("select argument missing")));
                         };
-                        self.emit_node(*argument, input, environment, depth + 1, &mut |selected| {
-                            match selected {
+                        self.emit_node(
+                            *argument,
+                            input,
+                            environment,
+                            child_depth(depth),
+                            &mut |selected| match selected {
                                 Ok(value) if value.is_truthy() => emit(Ok(input.clone())),
                                 Ok(_) => true,
                                 Err(error) => emit(Err(error)),
-                            }
-                        })
+                            },
+                        )
                     }
                     "range" => {
                         if let Err(error) = self.enter(depth) {
                             return emit(Err(error));
                         }
-                        self.emit_range(&arguments, input, environment, depth + 1, emit)
+                        self.emit_range(&arguments, input, environment, child_depth(depth), emit)
                     }
                     "error" => {
                         if let Err(error) = self.enter(depth) {
@@ -10926,14 +11155,20 @@ impl Evaluator<'_> {
                             return emit(Err(raised(input.clone())));
                         };
                         let mut completed = false;
-                        self.emit_node(*argument, input, environment, depth + 1, &mut |result| {
-                            if completed {
-                                return false;
-                            }
-                            completed = true;
-                            emit(result.map_or_else(Err, |value| Err(raised(value))));
-                            false
-                        })
+                        self.emit_node(
+                            *argument,
+                            input,
+                            environment,
+                            child_depth(depth),
+                            &mut |result| {
+                                if completed {
+                                    return false;
+                                }
+                                completed = true;
+                                emit(result.map_or_else(Err, |value| Err(raised(value))));
+                                false
+                            },
+                        )
                     }
                     "input" | "inputs" => {
                         if let Err(error) = self.enter(depth) {
@@ -10965,14 +11200,24 @@ impl Evaluator<'_> {
                             }
                         }
                     }
-                    "paths" => self.emit_paths(&arguments, input, environment, depth + 1, emit),
-                    "fromstream" => {
-                        self.emit_fromstream(&arguments, input, environment, depth + 1, emit)
+                    "paths" => {
+                        self.emit_paths(&arguments, input, environment, child_depth(depth), emit)
                     }
-                    "tostream" => self.emit_tostream(input, depth + 1, emit),
-                    "truncate_stream" => {
-                        self.emit_truncate_stream(&arguments, input, environment, depth + 1, emit)
-                    }
+                    "fromstream" => self.emit_fromstream(
+                        &arguments,
+                        input,
+                        environment,
+                        child_depth(depth),
+                        emit,
+                    ),
+                    "tostream" => self.emit_tostream(input, child_depth(depth), emit),
+                    "truncate_stream" => self.emit_truncate_stream(
+                        &arguments,
+                        input,
+                        environment,
+                        child_depth(depth),
+                        emit,
+                    ),
                     "limit" => {
                         if let Err(error) = self.enter(depth) {
                             return emit(Err(error));
@@ -10984,7 +11229,7 @@ impl Evaluator<'_> {
                             return emit(Err(invalid("limit expression missing")));
                         };
                         let mut keep_going = true;
-                        self.emit_node(*count_node, input, environment, depth + 1, &mut |count| {
+                        self.emit_node(*count_node, input, environment, child_depth(depth), &mut |count| {
                             let count = match count.and_then(|value| limit_count(&value)) {
                                 Ok(count) => count,
                                 Err(error) => {
@@ -10998,12 +11243,18 @@ impl Evaluator<'_> {
                                     *expression,
                                     input,
                                     environment,
-                                    depth + 1,
+                                    child_depth(depth),
                                     &mut |result| {
                                         let success = result.is_ok();
                                         keep_going = emit(result);
                                         if success {
-                                            emitted += 1;
+                                            #[allow(
+                                                clippy::arithmetic_side_effects,
+                                                reason = "Emission stops at the requested positive count."
+                                            )]
+                                            {
+                                                emitted += 1;
+                                            }
                                         }
                                         keep_going && emitted < count
                                     },
@@ -11099,7 +11350,7 @@ impl Evaluator<'_> {
                 *filter,
                 &value,
                 environment,
-                depth + 1,
+                child_depth(depth),
                 &mut |result| match result {
                     Ok(value) if value.is_truthy() => {
                         continue_paths = emit(Ok(path_value(&path)));
@@ -11190,6 +11441,10 @@ impl Evaluator<'_> {
         true
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "One work loop preserves interpolation expansion order, output accounting and early termination."
+    )]
     fn emit_interpolation(
         &self,
         segments: &Arc<[InterpolationOperand]>,
@@ -11215,30 +11470,35 @@ impl Evaluator<'_> {
             pieces,
         }];
         while let Some(work) = pending.pop() {
-            let (mut next, pieces) = match work {
+            let (next, pieces) = match work {
                 InterpolationWork::Expand { next, pieces } => (next, pieces),
                 InterpolationWork::Error(error) => return emit(Err(error)),
             };
 
             let mut expanded = false;
-            while next > 0 {
-                next -= 1;
-                let InterpolationOperand::Expression(node) = &segments[next] else {
+            for (next, segment) in segments.iter().enumerate().take(next).rev() {
+                let InterpolationOperand::Expression(node) = segment else {
                     continue;
                 };
                 let slot = next;
                 let available = self.limits.fork_stack.saturating_sub(pending.len());
                 let mut outcomes = Vec::new();
                 let mut overflow = false;
-                self.emit_node(*node, input, environment, depth + 1, &mut |result| {
-                    if outcomes.len() >= available {
-                        overflow = true;
-                        return false;
-                    }
-                    let failed = result.is_err();
-                    outcomes.push(result);
-                    !failed
-                });
+                self.emit_node(
+                    *node,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |result| {
+                        if outcomes.len() >= available {
+                            overflow = true;
+                            return false;
+                        }
+                        let failed = result.is_err();
+                        outcomes.push(result);
+                        !failed
+                    },
+                );
                 if overflow {
                     return emit(Err(resource("fork-stack")));
                 }
@@ -11250,7 +11510,13 @@ impl Evaluator<'_> {
                                 .and_then(|remaining| format::text(&value, remaining));
                             match piece {
                                 Ok(piece) => {
-                                    nested[slot] = Some(piece);
+                                    #[allow(
+                                        clippy::indexing_slicing,
+                                        reason = "The slot is the segment index and pieces has exactly one entry per segment."
+                                    )]
+                                    {
+                                        nested[slot] = Some(piece);
+                                    }
                                     pending.push(InterpolationWork::Expand {
                                         next,
                                         pieces: nested,
@@ -11295,6 +11561,7 @@ impl Evaluator<'_> {
 
     #[allow(
         clippy::too_many_arguments,
+        clippy::too_many_lines,
         reason = "fold bytecode carries four bodies plus the shared evaluator context"
     )]
     fn emit_fold(
@@ -11317,7 +11584,7 @@ impl Evaluator<'_> {
             initial,
             input,
             environment,
-            depth + 1,
+            child_depth(depth),
             &mut |initial_result| {
                 let mut accumulator = match initial_result {
                     Ok(value) => value,
@@ -11327,8 +11594,12 @@ impl Evaluator<'_> {
                     }
                 };
                 let mut fold_failed = false;
-                let keep_going =
-                    self.emit_node(generator, input, environment, depth + 1, &mut |generated| {
+                let keep_going = self.emit_node(
+                    generator,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |generated| {
                         let item = match generated {
                             Ok(value) => value,
                             Err(error) => {
@@ -11337,7 +11608,7 @@ impl Evaluator<'_> {
                                 return false;
                             }
                         };
-                        if let Err(error) = self.enter(depth + 1) {
+                        if let Err(error) = self.enter(child_depth(depth)) {
                             fold_failed = true;
                             let _ = emit(Err(error));
                             return false;
@@ -11362,7 +11633,7 @@ impl Evaluator<'_> {
                             update,
                             &accumulator,
                             &nested,
-                            depth + 1,
+                            child_depth(depth),
                             &mut |updated| {
                                 let updated = match updated {
                                     Ok(value) => value,
@@ -11385,7 +11656,7 @@ impl Evaluator<'_> {
                                     extract,
                                     &updated,
                                     &nested,
-                                    depth + 1,
+                                    child_depth(depth),
                                     &mut |result| {
                                         extract_failed |= result.is_err();
                                         let accepted = emit(result);
@@ -11403,7 +11674,8 @@ impl Evaluator<'_> {
                             fold_failed = true;
                         }
                         update_kept_going && !update_failed
-                    });
+                    },
+                );
                 if !keep_going || fold_failed {
                     return false;
                 }
@@ -11531,6 +11803,10 @@ impl Evaluator<'_> {
         input: &Value,
         emit: &mut dyn FnMut(Result<Value, VmError>) -> bool,
     ) -> bool {
+        #[allow(
+            clippy::expect_used,
+            reason = "An i64 index is an exact decimal literal of at most twenty digits."
+        )]
         let index = Value::Number(
             Number::parse(&index.to_string()).expect("literal consumer index is valid"),
         );
@@ -11551,9 +11827,9 @@ impl Evaluator<'_> {
             _ => arguments.len() == 1,
         };
         if generator_argument && let Some(argument) = arguments.last().copied() {
-            return self.emit_node(argument, input, environment, depth + 1, emit);
+            return self.emit_node(argument, input, environment, child_depth(depth), emit);
         }
-        self.emit_current_values(input, depth + 1, emit)
+        self.emit_current_values(input, child_depth(depth), emit)
     }
 
     fn emit_first(
@@ -11772,19 +12048,15 @@ impl Evaluator<'_> {
             } else {
                 let mut body_failed = None;
                 let keep_going =
-                    self.emit_node(
-                        body,
-                        input,
-                        &nested,
-                        depth + 1,
-                        &mut |result| match result {
+                    self.emit_node(body, input, &nested, child_depth(depth), &mut |result| {
+                        match result {
                             Ok(value) => emit(Ok(value)),
                             Err(error) => {
                                 body_failed = Some(error);
                                 true
                             }
-                        },
-                    );
+                        }
+                    });
                 if let Some(error) = body_failed {
                     if !is_retryable_alternative_error(&error) {
                         return emit(Err(error));
@@ -11808,7 +12080,7 @@ impl Evaluator<'_> {
         if let Err(error) = self.enter(depth) {
             return one_error(error);
         }
-        let Some(instruction) = self.bytecode.instructions().get(node as usize) else {
+        let Some(instruction) = self.bytecode.instructions().get(crate::operand_index(node)) else {
             return one_error(invalid("tree instruction missing after validation"));
         };
         match &instruction.operation {
@@ -11816,7 +12088,7 @@ impl Evaluator<'_> {
             Operation::Literal(index) => self
                 .bytecode
                 .constants()
-                .get(*index as usize)
+                .get(crate::operand_index(*index))
                 .cloned()
                 .map_or_else(
                     || one_error(invalid("literal missing after validation")),
@@ -11854,16 +12126,16 @@ impl Evaluator<'_> {
                     Ok(key) => Arc::clone(key),
                     Err(error) => return one_error(error),
                 };
-                let bases = self.node(*base, input, environment, depth + 1);
+                let bases = self.node(*base, input, environment, child_depth(depth));
                 map_outcomes(bases, |value| access_field(value, &key))
             }
             Operation::AccessIndex { base, index } => {
-                let bases = self.node(*base, input, environment, depth + 1);
+                let bases = self.node(*base, input, environment, child_depth(depth));
                 let mut output = Vec::new();
                 for base in bases {
                     match base {
                         Ok(base) => {
-                            for index in self.node(*index, input, environment, depth + 1) {
+                            for index in self.node(*index, input, environment, child_depth(depth)) {
                                 output.push(index.and_then(|index| access_index(&base, &index)));
                             }
                         }
@@ -11873,15 +12145,15 @@ impl Evaluator<'_> {
                 output
             }
             Operation::Slice { base, start, end } => {
-                let bases = self.node(*base, input, environment, depth + 1);
+                let bases = self.node(*base, input, environment, child_depth(depth));
                 let mut output = Vec::new();
                 for base in bases {
                     let Ok(base) = base else {
                         output.push(base);
                         continue;
                     };
-                    let starts = self.bound(*start, input, environment, depth + 1);
-                    let ends = self.bound(*end, input, environment, depth + 1);
+                    let starts = self.bound(*start, input, environment, child_depth(depth));
+                    let ends = self.bound(*end, input, environment, child_depth(depth));
                     for start in &starts {
                         for end in &ends {
                             output.push(match (start, end) {
@@ -11894,7 +12166,7 @@ impl Evaluator<'_> {
                 output
             }
             Operation::Iterate(base) => {
-                let bases = self.node(*base, input, environment, depth + 1);
+                let bases = self.node(*base, input, environment, child_depth(depth));
                 let mut output = Vec::new();
                 for base in bases {
                     match base {
@@ -11909,17 +12181,22 @@ impl Evaluator<'_> {
                 output
             }
             Operation::Optional(child) => self
-                .node(*child, input, environment, depth + 1)
+                .node(*child, input, environment, child_depth(depth))
                 .into_iter()
                 .flatten()
                 .map(Ok)
                 .collect(),
             Operation::Pipe { left, right } => {
                 let mut output = Vec::new();
-                for value in self.node(*left, input, environment, depth + 1) {
+                for value in self.node(*left, input, environment, child_depth(depth)) {
                     match value {
                         Ok(value) => {
-                            output.extend(self.node(*right, &value, environment, depth + 1));
+                            output.extend(self.node(
+                                *right,
+                                &value,
+                                environment,
+                                child_depth(depth),
+                            ));
                         }
                         Err(error) => output.push(Err(error)),
                     }
@@ -11927,14 +12204,14 @@ impl Evaluator<'_> {
                 output
             }
             Operation::Comma { left, right } => {
-                let mut output = self.node(*left, input, environment, depth + 1);
+                let mut output = self.node(*left, input, environment, child_depth(depth));
                 if !ends_in_error(&output) {
-                    output.extend(self.node(*right, input, environment, depth + 1));
+                    output.extend(self.node(*right, input, environment, child_depth(depth)));
                 }
                 output
             }
             Operation::Array(child) => {
-                let results = self.node(*child, input, environment, depth + 1);
+                let results = self.node(*child, input, environment, child_depth(depth));
                 match collect_values(results) {
                     Ok(values) => vec![Ok(Value::array(values))],
                     Err(error) => one_error(error),
@@ -11949,12 +12226,12 @@ impl Evaluator<'_> {
                             Err(error) => return one_error(error),
                         },
                         KeyOperand::Computed(node) => self
-                            .node(*node, input, environment, depth + 1)
+                            .node(*node, input, environment, child_depth(depth))
                             .into_iter()
                             .map(|value| value.and_then(computed_key))
                             .collect(),
                     };
-                    let values = self.node(entry.value, input, environment, depth + 1);
+                    let values = self.node(entry.value, input, environment, child_depth(depth));
                     let mut next = Vec::new();
                     for candidate in &candidates {
                         for key in &keys {
@@ -11977,20 +12254,27 @@ impl Evaluator<'_> {
                 candidates.into_iter().map(Value::object).map(Ok).collect()
             }
             Operation::Unary { operator, child } => {
-                let values = self.node(*child, input, environment, depth + 1);
+                let values = self.node(*child, input, environment, child_depth(depth));
                 map_outcomes(values, |value| unary(*operator, value))
             }
             Operation::Binary {
                 operator,
                 left,
                 right,
-            } => self.binary(*operator, *left, *right, input, environment, depth + 1),
+            } => self.binary(
+                *operator,
+                *left,
+                *right,
+                input,
+                environment,
+                child_depth(depth),
+            ),
             Operation::Conditional {
                 branches,
                 alternative,
             } => {
                 for (condition, body) in branches {
-                    let conditions = self.node(*condition, input, environment, depth + 1);
+                    let conditions = self.node(*condition, input, environment, child_depth(depth));
                     if let Some(error) = first_error(&conditions) {
                         return one_error(error);
                     }
@@ -11998,10 +12282,10 @@ impl Evaluator<'_> {
                         .iter()
                         .any(|value| value.as_ref().is_ok_and(Value::is_truthy))
                     {
-                        return self.node(*body, input, environment, depth + 1);
+                        return self.node(*body, input, environment, child_depth(depth));
                     }
                 }
-                self.node(*alternative, input, environment, depth + 1)
+                self.node(*alternative, input, environment, child_depth(depth))
             }
             Operation::Bind {
                 value,
@@ -12009,7 +12293,7 @@ impl Evaluator<'_> {
                 body,
             } => {
                 let mut output = Vec::new();
-                for value in self.node(*value, input, environment, depth + 1) {
+                for value in self.node(*value, input, environment, child_depth(depth)) {
                     match value {
                         Ok(value) => {
                             let mut nested = environment.clone();
@@ -12023,7 +12307,12 @@ impl Evaluator<'_> {
                                 &mut charge,
                             ) {
                                 Ok(()) => {
-                                    output.extend(self.node(*body, input, &nested, depth + 1));
+                                    output.extend(self.node(
+                                        *body,
+                                        input,
+                                        &nested,
+                                        child_depth(depth),
+                                    ));
                                 }
                                 Err(error) => output.push(Err(error)),
                             }
@@ -12039,7 +12328,7 @@ impl Evaluator<'_> {
                 body,
             } => {
                 let mut output = Vec::new();
-                for value in self.node(*value, input, environment, depth + 1) {
+                for value in self.node(*value, input, environment, child_depth(depth)) {
                     match value {
                         Ok(value) => {
                             self.emit_bind_alternatives(
@@ -12110,11 +12399,11 @@ impl Evaluator<'_> {
                 output
             }
             Operation::Call { name, arguments } => match self.string(*name).cloned() {
-                Ok(name) => self.call(&name, arguments, input, environment, depth + 1),
+                Ok(name) => self.call(&name, arguments, input, environment, child_depth(depth)),
                 Err(error) => one_error(error),
             },
             Operation::TryCatch { expression, catch } => {
-                let values = self.node(*expression, input, environment, depth + 1);
+                let values = self.node(*expression, input, environment, child_depth(depth));
                 let mut output = Vec::new();
                 for value in values {
                     match value {
@@ -12125,7 +12414,7 @@ impl Evaluator<'_> {
                                     *catch,
                                     &catch_value(&error),
                                     environment,
-                                    depth + 1,
+                                    child_depth(depth),
                                 ));
                             }
                         }
@@ -12135,7 +12424,7 @@ impl Evaluator<'_> {
             }
             Operation::Label { symbol, body } => {
                 let mut output = Vec::new();
-                for result in self.node(*body, input, environment, depth + 1) {
+                for result in self.node(*body, input, environment, child_depth(depth)) {
                     if matches!(result, Err(VmError::Break { label }) if label == *symbol) {
                         break;
                     }
@@ -12148,7 +12437,14 @@ impl Evaluator<'_> {
                 operator,
                 path,
                 value,
-            } => self.assignment(*operator, *path, *value, input, environment, depth + 1),
+            } => self.assignment(
+                *operator,
+                *path,
+                *value,
+                input,
+                environment,
+                child_depth(depth),
+            ),
             operation => one_error(VmError::Unsupported {
                 operation: format!("{operation:?}").into(),
             }),
@@ -12309,6 +12605,10 @@ impl Evaluator<'_> {
                 return Vec::new();
             };
             let Some(value) = frame.next_value() else {
+                #[allow(
+                    clippy::expect_used,
+                    reason = "last_mut succeeded and the frame stack is unchanged."
+                )]
                 let frame = frames
                     .pop()
                     .expect("walk frame exists after last frame lookup");
@@ -12554,13 +12854,15 @@ impl Evaluator<'_> {
             | "pow" | "remainder" | "rint" | "round" | "scalb" | "scalbln" | "significand"
             | "sin" | "sinh" | "sqrt" | "tan" | "tanh" | "tgamma" | "trunc" | "y0" | "y1"
             | "yn" => self.math_call(name, arguments, input, environment, depth),
-            "paths" if arguments.is_empty() => match self.descendant_paths(input, depth + 1) {
-                Ok(paths) => paths
-                    .into_iter()
-                    .map(|path| Ok(path_value(&path)))
-                    .collect(),
-                Err(error) => one_error(error),
-            },
+            "paths" if arguments.is_empty() => {
+                match self.descendant_paths(input, child_depth(depth)) {
+                    Ok(paths) => paths
+                        .into_iter()
+                        .map(|path| Ok(path_value(&path)))
+                        .collect(),
+                    Err(error) => one_error(error),
+                }
+            }
             "paths" => self.paths_filter(arguments, input, environment, depth),
             "path" => self.path_outcomes(arguments, input, environment, depth),
             "pick" => self.pick(arguments, input, environment, depth),
@@ -12591,7 +12893,7 @@ impl Evaluator<'_> {
             "debug" => {
                 let values = arguments.first().map_or_else(
                     || vec![Ok(input.clone())],
-                    |argument| self.node(*argument, input, environment, depth + 1),
+                    |argument| self.node(*argument, input, environment, child_depth(depth)),
                 );
                 let mut output = Vec::new();
                 for value in values {
@@ -12620,12 +12922,8 @@ impl Evaluator<'_> {
                     Err(error) => return one_error(error),
                 };
                 let status_values = arguments.first().map_or_else(
-                    || {
-                        vec![Ok(Value::Number(
-                            Number::parse("5").expect("halt_error default status"),
-                        ))]
-                    },
-                    |argument| self.node(*argument, input, environment, depth + 1),
+                    || vec![Ok(Value::Number(Number::from_usize(5)))],
+                    |argument| self.node(*argument, input, environment, child_depth(depth)),
                 );
                 status_values
                     .into_iter()
@@ -12721,12 +13019,7 @@ impl Evaluator<'_> {
                     .and_then(InputCursor::current_context)
                     .map_or_else(
                         || input_context_value(environment, INPUT_LINE_NUMBER, "input_line_number"),
-                        |context| {
-                            Ok(Value::Number(
-                                Number::parse(&context.line_number.to_string())
-                                    .expect("a source line number is an admitted exact integer"),
-                            ))
-                        },
+                        |context| Ok(line_number_value(context.line_number)),
                     ),
             ],
             "input" => vec![
@@ -12793,7 +13086,7 @@ impl Evaluator<'_> {
             environment,
             depth,
         );
-        let flags_index = usize::from(matches!(name, "sub" | "gsub")) + 1;
+        let flags_index = if matches!(name, "sub" | "gsub") { 2 } else { 1 };
         let mut output = Vec::new();
         for pattern in &pattern_values {
             let array_allowed = matches!(name, "test" | "match" | "capture")
@@ -12885,6 +13178,10 @@ impl Evaluator<'_> {
                             },
                         )
                     }
+                    #[allow(
+                        clippy::unreachable,
+                        reason = "The regex shape check admits only the explicitly dispatched builtins."
+                    )]
                     _ => unreachable!("regex dispatch is exhaustive"),
                 };
                 match result {
@@ -13060,6 +13357,10 @@ impl Evaluator<'_> {
                 Err(error) => return one_error(error),
             }
         } else {
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+            )]
             self.node(arguments[0], input, environment, depth)
         };
         let mut index = Object::new();
@@ -13343,9 +13644,7 @@ impl Evaluator<'_> {
         }
         indices.resize(dimensions.len(), 0);
         current.clear();
-        for dimension in dimensions {
-            current.push(dimension[0].clone());
-        }
+        current.extend(dimensions.iter().filter_map(|d| d.first().cloned()));
 
         loop {
             if let Err(error) = self.enter(depth) {
@@ -13355,19 +13654,8 @@ impl Evaluator<'_> {
                 return false;
             }
 
-            let mut position = dimensions.len();
-            loop {
-                if position == 0 {
-                    return true;
-                }
-                position -= 1;
-                indices[position] = indices[position].saturating_add(1);
-                if indices[position] < dimensions[position].len() {
-                    current[position] = dimensions[position][indices[position]].clone();
-                    break;
-                }
-                indices[position] = 0;
-                current[position] = dimensions[position][0].clone();
+            if !advance_combination(dimensions, &mut indices, current) {
+                return true;
             }
         }
     }
@@ -13441,6 +13729,10 @@ impl Evaluator<'_> {
                 for value in &values {
                     let combination = match (value, &suffix) {
                         (Ok(value), Ok(suffix)) => {
+                            #[allow(
+                                clippy::arithmetic_side_effects,
+                                reason = "One extra element fits because the suffix is a non-ZST allocated slice."
+                            )]
                             let mut combination = Vec::with_capacity(suffix.len() + 1);
                             combination.push(*value);
                             combination.extend(suffix.iter().copied());
@@ -13590,6 +13882,10 @@ impl Evaluator<'_> {
             return flatten(input, None).map_or_else(one_error, |value| vec![Ok(value)]);
         }
         let mut output = Vec::new();
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+        )]
         for requested in self.node(arguments[0], input, environment, depth) {
             let requested = match requested {
                 Ok(Value::Number(number)) => match number.exact_index() {
@@ -13702,6 +13998,10 @@ impl Evaluator<'_> {
         };
         let entries = match to_entries(input) {
             Ok(Value::Array(entries)) => entries,
+            #[allow(
+                clippy::unreachable,
+                reason = "The to_entries result constructor always wraps a vector in Value::Array."
+            )]
             Ok(_) => unreachable!("to_entries always returns an array"),
             Err(error) => return one_error(error),
         };
@@ -13759,6 +14059,10 @@ impl Evaluator<'_> {
                 groups.push(Vec::new());
                 previous = Some(key);
             }
+            #[allow(
+                clippy::expect_used,
+                reason = "The first item and every key change create a group before inserting into it."
+            )]
             groups.last_mut().expect("group was created").push(value);
         }
         vec![Ok(Value::array(
@@ -13821,7 +14125,13 @@ impl Evaluator<'_> {
                 let success = result.is_ok();
                 output.push(result);
                 if success {
-                    emitted += 1;
+                    #[allow(
+                        clippy::arithmetic_side_effects,
+                        reason = "Emission stops at the requested positive count."
+                    )]
+                    {
+                        emitted += 1;
+                    }
                 }
                 success && emitted < count
             });
@@ -13981,13 +14291,13 @@ impl Evaluator<'_> {
         let Some(filter) = arguments.first() else {
             return one_error(invalid("paths filter missing"));
         };
-        let candidates = match self.descendant_path_values(input, depth + 1) {
+        let candidates = match self.descendant_path_values(input, child_depth(depth)) {
             Ok(candidates) => candidates,
             Err(error) => return one_error(error),
         };
         let mut output = Vec::new();
         for (path, value) in candidates.into_iter().skip(1) {
-            let values = self.node(*filter, &value, environment, depth + 1);
+            let values = self.node(*filter, &value, environment, child_depth(depth));
             for value in values {
                 match value {
                     Ok(value) if value.is_truthy() => output.push(Ok(path_value(&path))),
@@ -14429,7 +14739,7 @@ impl Evaluator<'_> {
         if let Err(error) = self.enter(depth) {
             return vec![Err(error)];
         }
-        let operation = match self.bytecode.instructions().get(node as usize) {
+        let operation = match self.bytecode.instructions().get(crate::operand_index(node)) {
             Some(instruction) => instruction.operation.clone(),
             None => return vec![Err(invalid("path instruction missing"))],
         };
@@ -14441,7 +14751,7 @@ impl Evaluator<'_> {
                     Err(error) => return vec![Err(error)],
                 };
                 let mut output = Vec::new();
-                for result in self.path_values(base, input, environment, depth + 1) {
+                for result in self.path_values(base, input, environment, child_depth(depth)) {
                     let (path, value) = match result {
                         Ok(value) => value,
                         Err(error) => {
@@ -14464,7 +14774,7 @@ impl Evaluator<'_> {
             }
             Operation::AccessIndex { base, index } => {
                 let mut output = Vec::new();
-                for result in self.path_values(base, input, environment, depth + 1) {
+                for result in self.path_values(base, input, environment, child_depth(depth)) {
                     let (path, value) = match result {
                         Ok(value) => value,
                         Err(error) => {
@@ -14472,7 +14782,7 @@ impl Evaluator<'_> {
                             return output;
                         }
                     };
-                    for index in self.node(index, input, environment, depth + 1) {
+                    for index in self.node(index, input, environment, child_depth(depth)) {
                         let index = match index {
                             Ok(index) => index,
                             Err(error) => {
@@ -14503,7 +14813,7 @@ impl Evaluator<'_> {
             }
             Operation::Iterate(base) => {
                 let mut output = Vec::new();
-                for result in self.path_values(base, input, environment, depth + 1) {
+                for result in self.path_values(base, input, environment, child_depth(depth)) {
                     let (path, value) = match result {
                         Ok(value) => value,
                         Err(error) => {
@@ -14534,13 +14844,15 @@ impl Evaluator<'_> {
                 }
                 output
             }
-            Operation::RecursiveDescent => match self.descendant_path_values(input, depth + 1) {
-                Ok(values) => values.into_iter().map(Ok).collect(),
-                Err(error) => vec![Err(error)],
-            },
+            Operation::RecursiveDescent => {
+                match self.descendant_path_values(input, child_depth(depth)) {
+                    Ok(values) => values.into_iter().map(Ok).collect(),
+                    Err(error) => vec![Err(error)],
+                }
+            }
             Operation::Pipe { left, right } => {
                 let mut output = Vec::new();
-                for result in self.path_values(left, input, environment, depth + 1) {
+                for result in self.path_values(left, input, environment, child_depth(depth)) {
                     let (prefix, value) = match result {
                         Ok(value) => value,
                         Err(error) => {
@@ -14548,7 +14860,7 @@ impl Evaluator<'_> {
                             return output;
                         }
                     };
-                    for result in self.path_values(right, &value, environment, depth + 1) {
+                    for result in self.path_values(right, &value, environment, child_depth(depth)) {
                         let (relative, selected) = match result {
                             Ok(value) => value,
                             Err(error) => {
@@ -14564,15 +14876,15 @@ impl Evaluator<'_> {
                 output
             }
             Operation::Comma { left, right } => {
-                let mut output = self.path_values(left, input, environment, depth + 1);
+                let mut output = self.path_values(left, input, environment, child_depth(depth));
                 if output.iter().any(Result::is_err) {
                     return output;
                 }
-                output.extend(self.path_values(right, input, environment, depth + 1));
+                output.extend(self.path_values(right, input, environment, child_depth(depth)));
                 output
             }
             Operation::Optional(child) => {
-                let values = self.path_values(child, input, environment, depth + 1);
+                let values = self.path_values(child, input, environment, child_depth(depth));
                 if values
                     .last()
                     .is_some_and(|result| result.as_ref().is_err_and(is_optional_suppressible))
@@ -14596,7 +14908,7 @@ impl Evaluator<'_> {
                             return vec![Err(raised(input.clone()))];
                         };
                         return self
-                            .node(*argument, input, environment, depth + 1)
+                            .node(*argument, input, environment, child_depth(depth))
                             .into_iter()
                             .map(|result| result.map_or_else(Err, |value| Err(raised(value))))
                             .collect();
@@ -14609,7 +14921,7 @@ impl Evaluator<'_> {
                     return vec![Err(invalid("select argument missing"))];
                 };
                 let mut output = Vec::new();
-                for result in self.node(*argument, input, environment, depth + 1) {
+                for result in self.node(*argument, input, environment, child_depth(depth)) {
                     match result {
                         Ok(value) if value.is_truthy() => {
                             output.push(Ok((Path::root(), input.clone())));
@@ -14656,10 +14968,7 @@ fn catch_value(error: &VmError) -> Value {
         }
         VmError::Break { .. } => {
             let mut sentinel = Object::new();
-            sentinel.insert(
-                Arc::from("__jq"),
-                Value::Number(Number::parse("0").expect("zero is a valid number")),
-            );
+            sentinel.insert(Arc::from("__jq"), Value::Number(Number::from_usize(0)));
             Value::object(sentinel)
         }
         _ => Value::string(error.to_string()),
@@ -14800,6 +15109,14 @@ fn ambient_value(
                 "{operation} metadata is unavailable for this input mode"
             ))
         })
+}
+
+#[allow(
+    clippy::expect_used,
+    reason = "A u64 source line number is an exact decimal literal of at most twenty digits."
+)]
+fn line_number_value(line: u64) -> Value {
+    Value::Number(Number::parse(&line.to_string()).expect("exact source line number"))
 }
 
 fn input_context_value(
@@ -15023,6 +15340,10 @@ fn index_origin(
     }
     let index = index.trunc();
     #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::as_conversions,
+        reason = "The finite index was truncated and the subsequent checked conversion rejects values outside i64."
+    )]
     let index = index as i128;
     let Some(index) = i64::try_from(index).ok() else {
         return Ok(None);
@@ -15040,7 +15361,7 @@ fn normalize_index(index: i64, length: usize) -> Option<usize> {
         usize::try_from(index).ok().filter(|index| *index < length)
     } else {
         let signed_length = i64::try_from(length).ok()?;
-        usize::try_from(signed_length + index)
+        usize::try_from(signed_length.checked_add(index)?)
             .ok()
             .filter(|index| *index < length)
     }
@@ -15059,13 +15380,21 @@ fn slice(value: &Value, start: Option<f64>, end: Option<f64>) -> Result<Value, V
         Value::Null => Ok(Value::Null),
         Value::Array(values) => {
             let (start, end) = slice_bounds(values.len(), start, end);
-            Ok(Value::array(values[start..end].to_vec()))
+            Ok(Value::array(
+                values.split_at(end).0.split_at(start).1.to_vec(),
+            ))
         }
         Value::String(value) => {
             let characters = value.chars().collect::<Vec<_>>();
             let (start, end) = slice_bounds(characters.len(), start, end);
             Ok(Value::string(
-                characters[start..end].iter().collect::<String>(),
+                characters
+                    .split_at(end)
+                    .0
+                    .split_at(start)
+                    .1
+                    .iter()
+                    .collect::<String>(),
             ))
         }
         value => Err(type_error("slice", value)),
@@ -15074,6 +15403,10 @@ fn slice(value: &Value, start: Option<f64>, end: Option<f64>) -> Result<Value, V
 
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn slice_bounds(length: usize, start: Option<f64>, end: Option<f64>) -> (usize, usize) {
+    #[allow(
+        clippy::as_conversions,
+        reason = "jq compares lengths in binary64. Finite rounded bounds are clamped to the slice length before truncating."
+    )]
     let normalize = |value: f64, is_end: bool| {
         let rounded = if value.is_nan() {
             if is_end {
@@ -15177,6 +15510,10 @@ fn remainder_operand(value: f64) -> Option<i64> {
     } else if value <= -9_223_372_036_854_775_808.0 {
         Some(i64::MIN)
     } else {
+        #[allow(
+            clippy::as_conversions,
+            reason = "The preceding range checks exclude nonfinite values and out-of-range integers."
+        )]
         Some(value.trunc() as i64)
     }
 }
@@ -15186,9 +15523,21 @@ fn integer_remainder(left: i64, right: i64) -> f64 {
     let remainder = if left == i64::MIN && right == -1 {
         0
     } else {
-        left % right
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "The caller rejects zero and the preceding branch handles MIN % -1."
+        )]
+        {
+            left % right
+        }
     };
-    remainder as f64
+    #[allow(
+        clippy::as_conversions,
+        reason = "jq returns the integer remainder projected into binary64, including rounding above 53 bits."
+    )]
+    {
+        remainder as f64
+    }
 }
 
 fn jq_compare(left: &Value, right: &Value) -> std::cmp::Ordering {
@@ -15257,6 +15606,10 @@ fn jq_object_compare(left: &Object, right: &Object) -> std::cmp::Ordering {
         .iter()
         .zip(right_keys.iter())
         .map(|(left_key, right_key)| {
+            #[allow(
+                clippy::expect_used,
+                reason = "Both sorted key lists came from these same immutable objects."
+            )]
             jq_compare(
                 left.get(left_key.as_ref()).expect("sorted key exists"),
                 right.get(right_key.as_ref()).expect("sorted key exists"),
@@ -15503,7 +15856,7 @@ fn explode(input: &Value) -> Result<Value, VmError> {
     Ok(Value::array(
         input
             .chars()
-            .map(|character| number_usize(character as usize))
+            .map(|character| number_usize(crate::operand_index(u32::from(character))))
             .collect::<Vec<_>>(),
     ))
 }
@@ -15972,9 +16325,9 @@ fn stable_merge_cancellable(
         }
         comparisons_until_check = comparisons_until_check.saturating_sub(1);
         if jq_compare(left_value, right_value).is_gt() {
-            merged.push(right.next().expect("right value was peeked"));
+            merged.extend(right.next());
         } else {
-            merged.push(left.next().expect("left value was peeked"));
+            merged.extend(left.next());
         }
     }
     merged.extend(left);
@@ -15988,9 +16341,9 @@ fn stable_merge(left: Vec<Value>, right: Vec<Value>) -> Vec<Value> {
     let mut right = right.into_iter().peekable();
     while let (Some(left_value), Some(right_value)) = (left.peek(), right.peek()) {
         if jq_compare(left_value, right_value).is_gt() {
-            merged.push(right.next().expect("right value was peeked"));
+            merged.extend(right.next());
         } else {
-            merged.push(left.next().expect("left value was peeked"));
+            merged.extend(left.next());
         }
     }
     merged.extend(left);
@@ -16044,6 +16397,10 @@ fn ensure_managed_group_projection_size(
     Ok(())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "The projection match keeps all keyed collection modes under the same resource accounting."
+)]
 fn project_managed_keyed_values(
     mode: KeyedCollectionMode,
     mut keyed_values: Vec<ManagedKeyedValue>,
@@ -16107,6 +16464,10 @@ fn project_managed_keyed_values(
                 if starts_new_group {
                     groups.push((entry.key, Vec::new()));
                 }
+                #[allow(
+                    clippy::expect_used,
+                    reason = "The first item and every key change create a group before inserting into it."
+                )]
                 let (_, values) = groups.last_mut().expect("group was created");
                 let value_count = values
                     .len()
@@ -16178,6 +16539,10 @@ fn flatten(input: &Value, depth: Option<i64>) -> Result<Value, VmError> {
     while let Some((value, depth)) = stack.pop() {
         match value {
             Value::Array(values) if depth != Some(0) => {
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "Negative depths were rejected and this branch excludes zero."
+                )]
                 let next_depth = depth.map(|depth| depth - 1);
                 stack.extend(
                     values
@@ -16237,7 +16602,7 @@ fn stream_event(value: &Value) -> Result<(Vec<PathComponent>, Option<Value>), Vm
             "stream event must contain a path and optional value".to_owned(),
         ));
     }
-    let path = jq_path(&parts[0])?;
+    let path = jq_path(parts.first().ok_or_else(|| invalid("missing event path"))?)?;
     Ok((path, parts.get(1).cloned()))
 }
 
@@ -16956,7 +17321,7 @@ mod tests {
         let kernel = compile("$ENV");
         let kernel_bytecode = kernel.bytecode();
         assert!(matches!(
-            kernel_bytecode.instructions()[kernel_bytecode.root() as usize].operation,
+            kernel_bytecode.instructions()[crate::operand_index(kernel_bytecode.root())].operation,
             Operation::Variable(_)
         ));
 
@@ -17002,7 +17367,8 @@ mod tests {
         let managed = compile("[$ENV.KNOWN_SENTINEL]");
         assert!(managed.bytecode().managed_tree_execution());
         assert!(!matches!(
-            managed.bytecode().instructions()[managed.bytecode().root() as usize].operation,
+            managed.bytecode().instructions()[crate::operand_index(managed.bytecode().root())]
+                .operation,
             Operation::Variable(_)
         ));
 
@@ -17312,7 +17678,7 @@ mod tests {
         );
         assert_eq!(
             json(run("fromstream(([[0,0],1],[[0,0]]))", "null")),
-            [] as [String; 0]
+            <[String; 0]>::default()
         );
         let prior_then_error = json(run("fromstream((([[],1], error(\"later\"))))", "null"));
         assert_eq!(prior_then_error[0], "1");
@@ -17333,7 +17699,7 @@ mod tests {
         );
         assert_eq!(
             run("fromstream([[0],1])", "null"),
-            [] as [Result<Value, String>; 0]
+            <[Result<Value, String>; 0]>::default()
         );
     }
 
@@ -17827,7 +18193,7 @@ mod tests {
         );
         assert_eq!(
             run(r#"@uri "x=\(empty)""#, "null"),
-            [] as [Result<Value, String>; 0]
+            <[Result<Value, String>; 0]>::default()
         );
         assert_eq!(
             json(run("@csv, @tsv, @sh", r#"["a b",1,null,true]"#)),

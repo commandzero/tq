@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![allow(missing_docs)]
 #![cfg(unix)]
 

@@ -13,6 +13,19 @@ pub const QUERY: &str = "select(length == 2 and (.[0] | length) == 1)";
 pub const SIZES: [usize; 2] = [16, 1024];
 pub const SHAPES: [&str; 2] = ["nested", "tabular"];
 
+/// Criterion callbacks cannot return errors. A failed fixture invalidates the measurement.
+#[allow(
+    clippy::expect_used,
+    reason = "Abort the benchmark on invalid fixture data instead of timing the error path."
+)]
+pub fn verified<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    result.expect("benchmark fixture must succeed")
+}
+
+pub fn count(length: usize) -> u64 {
+    verified(u64::try_from(length))
+}
+
 pub fn configuration() -> Criterion {
     Criterion::default()
         .sample_size(30)
@@ -51,16 +64,16 @@ impl Fixture {
         };
         for id in 0..size {
             if nested {
-                writeln!(toon, "  - id: {id}\n    meta:\n      flag: true").unwrap();
+                verified(writeln!(toon, "  - id: {id}\n    meta:\n      flag: true"));
             } else {
-                writeln!(toon, "  {id},true").unwrap();
+                verified(writeln!(toon, "  {id},true"));
             }
         }
         toon.push_str("tail: 7\n");
         let mut records = Vec::new();
         expected_records(&model, &mut Vec::new(), &mut records);
         Self {
-            json: serde_json::to_vec(&model).unwrap(),
+            json: verified(serde_json::to_vec(&model)),
             model,
             toon: toon.into_bytes(),
             records,
@@ -72,13 +85,13 @@ impl Fixture {
         match format {
             "json" => b"[[\"tail\"],7]\n",
             "toon" => b"[2]:\n  - [1]: tail\n  - 7",
-            _ => panic!("unknown fixture output"),
+            _ => verified(Err("unknown fixture output")),
         }
     }
 }
 
 pub fn value(json: Json) -> Value {
-    Value::from_json(json).unwrap()
+    verified(Value::from_json(json))
 }
 
 // Independent jq stream contract over the fixture model, not a decoder call.
@@ -95,17 +108,17 @@ fn expected_records(model: &Json, path: &mut Vec<Json>, records: &mut Vec<Value>
             .collect(),
         _ => Vec::new(),
     };
-    if children.is_empty() {
-        records.push(value(json!([path, model])));
-    } else {
+    if let Some((last, _)) = children.last() {
         for (key, child) in &children {
             path.push(key.clone());
             expected_records(child, path, records);
             path.pop();
         }
-        path.push(children.last().unwrap().0.clone());
+        path.push(last.clone());
         records.push(value(json!([path])));
         path.pop();
+    } else {
+        records.push(value(json!([path, model])));
     }
 }
 
@@ -136,7 +149,10 @@ impl io::Write for ByteSink {
         for byte in black_box(bytes) {
             self.checksum = self.checksum.wrapping_add(u64::from(*byte));
         }
-        self.bytes += bytes.len() as u64;
+        self.bytes = self
+            .bytes
+            .checked_add(count(bytes.len()))
+            .ok_or(io::ErrorKind::InvalidData)?;
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {

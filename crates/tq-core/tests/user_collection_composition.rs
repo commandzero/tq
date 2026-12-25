@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM regressions for callback-driven collection built-ins.
 //!
 //! Expected values were checked against the pinned jq 1.8.1 reference
@@ -255,7 +257,7 @@ fn grouped_materialization_uses_one_cumulative_quota() {
             },
         )
         .expect("the same grouping fits a sufficient quota"),
-        [] as [tq_core::Value; 0]
+        <[tq_core::Value; 0]>::default()
     );
 }
 

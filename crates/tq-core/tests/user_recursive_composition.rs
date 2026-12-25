@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM coverage for recursive utilities through called filters.
 
 use std::sync::{Arc, atomic::AtomicBool};

@@ -239,7 +239,7 @@ fn contains_value(
                     ContainsTask::ArrayNeedle {
                         input,
                         needle,
-                        next: next + 1,
+                        next: next.checked_add(1).ok_or_else(internal_collection_error)?,
                         depth,
                         pending: true,
                     },
@@ -248,7 +248,7 @@ fn contains_value(
                     &mut tasks,
                     ContainsTask::ArraySearch {
                         input,
-                        needle: &needle[next],
+                        needle: needle.get(next).ok_or_else(internal_collection_error)?,
                         next: 0,
                         depth,
                     },
@@ -276,14 +276,14 @@ fn contains_value(
                     ContainsTask::ArraySearch {
                         input,
                         needle,
-                        next: next + 1,
+                        next: next.checked_add(1).ok_or_else(internal_collection_error)?,
                         depth,
                     },
                 )?;
                 push_contains_task(
                     &mut tasks,
                     ContainsTask::Compare {
-                        input: &input[next],
+                        input: input.get(next).ok_or_else(internal_collection_error)?,
                         needle,
                         depth: depth.saturating_add(1),
                     },
@@ -422,8 +422,8 @@ fn jq_equal_bounded(
                             push_equality_task(
                                 &mut tasks,
                                 EqualityTask::Compare {
-                                    left: &left[0],
-                                    right: &right[0],
+                                    left: left.first().ok_or_else(internal_collection_error)?,
+                                    right: right.first().ok_or_else(internal_collection_error)?,
                                     depth: depth.saturating_add(1),
                                 },
                             )?;
@@ -483,15 +483,15 @@ fn jq_equal_bounded(
                         EqualityTask::Array {
                             left,
                             right,
-                            next: next + 1,
+                            next: next.checked_add(1).ok_or_else(internal_collection_error)?,
                             depth,
                         },
                     )?;
                     push_equality_task(
                         &mut tasks,
                         EqualityTask::Compare {
-                            left: &left[next],
-                            right: &right[next],
+                            left: left.get(next).ok_or_else(internal_collection_error)?,
+                            right: right.get(next).ok_or_else(internal_collection_error)?,
                             depth: depth.saturating_add(1),
                         },
                     )?;

@@ -302,7 +302,7 @@ impl<R> HashingReader<R> {
 impl<R: Read> Read for HashingReader<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let read = self.inner.read(buffer)?;
-        self.hasher.update(&buffer[..read]);
+        self.hasher.update(buffer.split_at(read).0);
         let read_bytes =
             u64::try_from(read).map_err(|_| io::Error::other("read length does not fit in u64"))?;
         self.bytes = self

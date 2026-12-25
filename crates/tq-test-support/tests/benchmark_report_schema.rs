@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Benchmark report diagnostic compatibility tests.
 
 use std::{fs, path::Path};

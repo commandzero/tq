@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM coverage for capability-gated ambient scalar built-ins.
 
 use std::{collections::BTreeMap, sync::Arc};
@@ -85,7 +87,7 @@ fn denied_capabilities_remain_catchable_and_optional() {
 
     let suppressed = evaluate("env?", Value::Null, BTreeMap::new())
         .expect("optional capability denial is suppressible");
-    assert_eq!(suppressed, [] as [tq_core::Value; 0]);
+    assert_eq!(suppressed, <[tq_core::Value; 0]>::default());
 }
 
 #[test]

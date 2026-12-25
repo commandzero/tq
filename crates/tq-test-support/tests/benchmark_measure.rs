@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Deterministic benchmark process and statistics tests.
 
 use std::{path::PathBuf, time::Duration};
@@ -88,7 +90,10 @@ fn output_limit_and_first_result_are_measured_without_reframing() {
     let first = measure_process(&invocation(&["first", "100"], 1024, Duration::from_secs(2)))
         .expect("first-result measurement");
     assert_eq!(first.status, MeasuredStatus::Exited);
-    assert_eq!(first.output_bytes, b"first\nlast\n".len() as u64);
+    assert_eq!(
+        first.output_bytes,
+        u64::try_from(b"first\nlast\n".len()).unwrap()
+    );
     assert!(first.stdout_path.is_none());
     assert!(first.stderr_path.is_none());
     assert!(first.first_result_micros.expect("first result") < first.wall_time_micros);
@@ -400,7 +405,9 @@ fn cancellation_terminates_and_retains_diagnostics_without_a_valid_sample() {
         marker_argument,
     ];
     let trigger = std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now()
+            .checked_add(Duration::from_secs(5))
+            .expect("test timeout fits the monotonic clock");
         let started = loop {
             if marker.is_file() {
                 break true;

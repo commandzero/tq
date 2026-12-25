@@ -78,6 +78,10 @@ impl Field {
         let mut count = 1;
         let mut names = self.key.value.len();
         let mut leaves = usize::from(self.children.is_empty());
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "These disjoint fields, names and leaves all come from the same allocated header line."
+        )]
         for child in &self.children {
             let (child_count, child_names, child_leaves) = child.statistics();
             count += child_count;
@@ -91,6 +95,10 @@ impl Field {
 impl Schema {
     fn new(fields: Vec<Field>) -> Self {
         let (mut field_count, mut name_bytes, mut leaf_width) = (0, 0, 0);
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "These disjoint fields, names and leaves all come from the same allocated header line."
+        )]
         for field in &fields {
             let (count, names, leaves) = field.statistics();
             field_count += count;
@@ -125,6 +133,7 @@ impl Delimiter {
 
 #[derive(Debug)]
 struct Line {
+    end: u64,
     text: String,
     start: u64,
     number: u64,
@@ -179,10 +188,16 @@ impl<R: BufRead> Decoder<R> {
                 if self.event_depth >= self.config.maximum_depth {
                     return Err(self.resource("depth"));
                 }
-                self.event_depth += 1;
+                self.event_depth = self
+                    .event_depth
+                    .checked_add(1)
+                    .ok_or_else(|| self.resource("depth"))?;
             }
             Event::ObjectEnd { .. } | Event::ArrayEnd { .. } => {
-                self.event_depth -= 1;
+                self.event_depth = self
+                    .event_depth
+                    .checked_sub(1)
+                    .ok_or_else(|| self.resource("depth"))?;
             }
             _ => {}
         }
@@ -196,8 +211,11 @@ impl<R: BufRead> Decoder<R> {
         line: &Line,
         duplicate: &'static str,
     ) -> Result<(), DecodeError> {
-        let (FrameKind::Object { keys, .. } | FrameKind::Keyed { keys, .. }) =
-            &self.frames.last().expect("object frame").kind
+        let (FrameKind::Object { keys, .. } | FrameKind::Keyed { keys, .. }) = &self
+            .frames
+            .last()
+            .ok_or_else(|| self.syntax(line, 1, "key outside object"))?
+            .kind
         else {
             return Err(self.syntax(line, 1, "key outside object"));
         };
@@ -209,15 +227,25 @@ impl<R: BufRead> Decoder<R> {
             };
         }
         self.validate_additional_budget(1, key.value.len())?;
+        #[allow(
+            clippy::expect_used,
+            reason = "The same frame was verified above and budget validation borrows it immutably."
+        )]
         match &mut self.frames.last_mut().expect("object frame").kind {
             FrameKind::Object { keys, name_bytes }
             | FrameKind::Keyed {
                 keys, name_bytes, ..
             } => {
                 keys.insert(Arc::clone(&key.value));
-                *name_bytes += key.value.len();
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "validate_additional_budget checked this key against the active name budget."
+                )]
+                {
+                    *name_bytes += key.value.len();
+                }
             }
-            _ => unreachable!("object frame checked"),
+            _ => return Err(self.syntax(line, 1, "key outside object")),
         }
         Ok(())
     }
@@ -306,6 +334,7 @@ impl<R: BufRead> Decoder<R> {
             })
         {
             let blank = Line {
+                end: start,
                 text: String::new(),
                 start,
                 number,
@@ -414,7 +443,10 @@ impl<R: BufRead> Decoder<R> {
     }
 
     fn close_frame(&mut self, span: Span, line: &Line) -> Result<(), DecodeError> {
-        let frame = self.frames.pop().expect("frame checked by caller");
+        let frame = self
+            .frames
+            .pop()
+            .ok_or_else(|| self.syntax(line, 1, "missing closing frame"))?;
         match frame.kind {
             FrameKind::Object { .. } => self.emit(Event::ObjectEnd { span })?,
             FrameKind::Keyed {
@@ -489,7 +521,11 @@ impl<R: BufRead> Decoder<R> {
     ) -> Result<(), DecodeError> {
         let colon = find_unquoted(content.as_bytes(), b':')
             .ok_or_else(|| self.syntax(line, 1, "object member is missing ':'"))?;
-        let key = self.decode_key(trim_spaces(&content[..colon]), line)?;
+        let (name, rest) = content.split_at(colon);
+        let value_text = rest
+            .strip_prefix(':')
+            .ok_or_else(|| self.syntax(line, 1, "missing colon"))?;
+        let key = self.decode_key(trim_spaces(name), line)?;
         self.token_limit(&key.value, line)?;
         self.register_key(&key, line, "duplicate object key")?;
         self.emit(Event::Key {
@@ -497,7 +533,7 @@ impl<R: BufRead> Decoder<R> {
             value: Arc::clone(&key.value),
             quoted: key.quoted,
         })?;
-        let value = trim_spaces(&content[colon + 1..]);
+        let value = trim_spaces(value_text);
         if value == "[]" {
             self.emit(Event::ArrayStart {
                 span,
@@ -510,8 +546,8 @@ impl<R: BufRead> Decoder<R> {
         } else if value.is_empty() {
             self.emit(Event::ObjectStart { span })?;
             self.frames.push(Frame {
-                content_depth: depth + 1,
-                close_depth: depth + 1,
+                content_depth: depth.checked_add(1).ok_or_else(|| self.resource("depth"))?,
+                close_depth: depth.checked_add(1).ok_or_else(|| self.resource("depth"))?,
                 first_line: true,
                 kind: FrameKind::Object {
                     keys: std::collections::HashSet::new(),
@@ -520,7 +556,13 @@ impl<R: BufRead> Decoder<R> {
             });
             self.ensure_depth()?;
         } else {
-            let value = self.scalar(value, line, colon + 2)?;
+            let value = self.scalar(
+                value,
+                line,
+                colon
+                    .checked_add(2)
+                    .ok_or_else(|| self.resource("column"))?,
+            )?;
             self.emit(Event::Scalar { span, value })?;
         }
         Ok(())
@@ -569,7 +611,7 @@ impl<R: BufRead> Decoder<R> {
                     let value = self.scalar(token, line, 1)?;
                     self.emit(Event::Scalar { span, value })?;
                 }
-                let observed = tokens.len() as u64;
+                let observed = crate::byte_count(tokens.len());
                 if self.config.strict && Some(observed) != header.declared {
                     return Err(self.syntax(
                         line,
@@ -593,8 +635,8 @@ impl<R: BufRead> Decoder<R> {
             }
         };
         self.frames.push(Frame {
-            content_depth: depth + 1,
-            close_depth: depth + 1,
+            content_depth: depth.checked_add(1).ok_or_else(|| self.resource("depth"))?,
+            close_depth: depth.checked_add(1).ok_or_else(|| self.resource("depth"))?,
             first_line: true,
             kind,
         });
@@ -611,6 +653,10 @@ impl<R: BufRead> Decoder<R> {
         if !list_marker(content) {
             return Err(self.syntax(line, 1, "expanded array item must begin with '-'"));
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "Dispatch selected this handler from the current frame kind, before any stack mutation."
+        )]
         let FrameKind::Array { declared, observed } =
             &mut self.frames.last_mut().expect("array frame").kind
         else {
@@ -619,8 +665,12 @@ impl<R: BufRead> Decoder<R> {
         if declared.is_some_and(|declared| *observed >= declared) && self.config.strict {
             return Err(self.syntax(line, 1, "array contains more items than declared"));
         }
-        *observed += 1;
-        let remainder = content[1..].trim_start_matches(' ');
+        *observed = observed
+            .checked_add(1)
+            .ok_or_else(|| DecodeError::Resource {
+                resource: "item-count".into(),
+            })?;
+        let remainder = content.split_at(1).1.trim_start_matches(' ');
         if remainder == "[]" {
             self.emit(Event::ArrayStart {
                 span,
@@ -651,8 +701,8 @@ impl<R: BufRead> Decoder<R> {
         {
             self.emit(Event::ObjectStart { span })?;
             self.frames.push(Frame {
-                content_depth: depth + 1,
-                close_depth: depth + 1,
+                content_depth: depth.checked_add(1).ok_or_else(|| self.resource("depth"))?,
+                close_depth: depth.checked_add(1).ok_or_else(|| self.resource("depth"))?,
                 first_line: false,
                 kind: FrameKind::Object {
                     keys: std::collections::HashSet::new(),
@@ -660,7 +710,12 @@ impl<R: BufRead> Decoder<R> {
                 },
             });
             self.ensure_depth()?;
-            self.object_member(remainder, depth + 1, span, line)?;
+            self.object_member(
+                remainder,
+                depth.checked_add(1).ok_or_else(|| self.resource("depth"))?,
+                span,
+                line,
+            )?;
         } else {
             let value = self.scalar(remainder, line, 2)?;
             self.emit(Event::Scalar { span, value })?;
@@ -669,6 +724,10 @@ impl<R: BufRead> Decoder<R> {
     }
 
     fn tabular_row(&mut self, content: &str, span: Span, line: &Line) -> Result<(), DecodeError> {
+        #[allow(
+            clippy::expect_used,
+            reason = "Dispatch selected this handler from the current frame kind, before any stack mutation."
+        )]
         let (declared, observed, fields, delimiter) =
             match &self.frames.last().expect("tabular frame").kind {
                 FrameKind::Tabular {
@@ -698,8 +757,18 @@ impl<R: BufRead> Decoder<R> {
         let mut index = 0;
         self.emit_field_values(&fields.fields, &values, &mut index, span, line)?;
         self.emit(Event::ObjectEnd { span })?;
-        if let FrameKind::Tabular { observed, .. } = &mut self.frames.last_mut().unwrap().kind {
-            *observed += 1;
+        #[allow(
+            clippy::expect_used,
+            reason = "Row emission queues events without modifying the frame stack checked above."
+        )]
+        if let FrameKind::Tabular { observed, .. } =
+            &mut self.frames.last_mut().expect("row frame").kind
+        {
+            *observed = observed
+                .checked_add(1)
+                .ok_or_else(|| DecodeError::Resource {
+                    resource: "item-count".into(),
+                })?;
         }
         Ok(())
     }
@@ -714,7 +783,9 @@ impl<R: BufRead> Decoder<R> {
     ) -> Result<(), DecodeError> {
         for field in fields {
             if field.children.is_empty() {
-                let token = &values[*index];
+                let token = values
+                    .get(*index)
+                    .ok_or_else(|| self.syntax(line, 1, "missing row value"))?;
                 self.emit(Event::Key {
                     span,
                     value: Arc::clone(&field.key.value),
@@ -722,7 +793,9 @@ impl<R: BufRead> Decoder<R> {
                 })?;
                 let value = self.scalar(token, line, 1)?;
                 self.emit(Event::Scalar { span, value })?;
-                *index += 1;
+                *index = index
+                    .checked_add(1)
+                    .ok_or_else(|| self.resource("fields"))?;
             } else {
                 self.emit(Event::Key {
                     span,
@@ -782,6 +855,10 @@ impl<R: BufRead> Decoder<R> {
     fn keyed_row(&mut self, content: &str, span: Span, line: &Line) -> Result<(), DecodeError> {
         let colon = find_unquoted(content.as_bytes(), b':')
             .ok_or_else(|| self.syntax(line, 1, "keyed entry is missing ':'"))?;
+        #[allow(
+            clippy::expect_used,
+            reason = "Dispatch selected this handler from the current frame kind, before any stack mutation."
+        )]
         let (declared, observed, fields, delimiter) =
             match &self.frames.last().expect("keyed frame").kind {
                 FrameKind::Keyed {
@@ -796,15 +873,21 @@ impl<R: BufRead> Decoder<R> {
         if declared.is_some_and(|declared| observed >= declared) && self.config.strict {
             return Err(self.syntax(line, 1, "keyed object contains too many entries"));
         }
-        let key = self.decode_key(trim_spaces(&content[..colon]), line)?;
+        let (name, rest) = content.split_at(colon);
+        let value_text = rest
+            .strip_prefix(':')
+            .ok_or_else(|| self.syntax(line, 1, "missing colon"))?;
+        let key = self.decode_key(trim_spaces(name), line)?;
         self.token_limit(&key.value, line)?;
         self.register_key(&key, line, "duplicate keyed entry")?;
-        let values = split_delimited(trim_spaces(&content[colon + 1..]), delimiter);
+        let values = split_delimited(trim_spaces(value_text), delimiter);
         let expected = fields.leaf_width;
         if values.len() != expected {
             return Err(self.syntax(
                 line,
-                colon + 2,
+                colon
+                    .checked_add(2)
+                    .ok_or_else(|| self.resource("column"))?,
                 "keyed entry row width does not match schema",
             ));
         }
@@ -817,8 +900,18 @@ impl<R: BufRead> Decoder<R> {
         let mut index = 0;
         self.emit_field_values(&fields.fields, &values, &mut index, span, line)?;
         self.emit(Event::ObjectEnd { span })?;
-        if let FrameKind::Keyed { observed, .. } = &mut self.frames.last_mut().unwrap().kind {
-            *observed += 1;
+        #[allow(
+            clippy::expect_used,
+            reason = "Row emission queues events without modifying the frame stack checked above."
+        )]
+        if let FrameKind::Keyed { observed, .. } =
+            &mut self.frames.last_mut().expect("row frame").kind
+        {
+            *observed = observed
+                .checked_add(1)
+                .ok_or_else(|| DecodeError::Resource {
+                    resource: "item-count".into(),
+                })?;
         }
         Ok(())
     }
@@ -826,11 +919,18 @@ impl<R: BufRead> Decoder<R> {
         clippy::too_many_lines,
         reason = "header grammar is parsed linearly with quoted-region awareness"
     )]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Bracket and separator byte positions are bounded by the allocated line length. Diagnostics add at most two columns."
+    )]
     fn header(&self, content: &str, line: &Line) -> Result<Header, DecodeError> {
         let start = self
             .header_start(content)
             .ok_or_else(|| self.syntax(line, 1, "invalid array header"))?;
-        if start > 0 && matches!(content.as_bytes()[start - 1], b' ' | b'\t') {
+        if matches!(
+            content.as_bytes().get(..start).and_then(|head| head.last()),
+            Some(b' ' | b'\t')
+        ) {
             return Err(self.syntax(line, start + 1, "whitespace before array header bracket"));
         }
         let close = find_closing(content.as_bytes(), start, b'[', b']')
@@ -838,33 +938,27 @@ impl<R: BufRead> Decoder<R> {
         let key = if start == 0 {
             None
         } else {
-            Some(self.decode_key(&content[..start], line)?)
+            Some(self.decode_key(content.split_at(start).0, line)?)
         };
-        let mut declaration = &content[start + 1..close];
-        let raw_declaration = declaration;
-        let delimiter = match declaration.as_bytes().last() {
-            Some(b'|') => {
-                declaration = &declaration[..declaration.len() - 1];
-                Delimiter::Pipe
-            }
-            Some(b'\t') => {
-                declaration = &declaration[..declaration.len() - 1];
-                Delimiter::Tab
-            }
-            Some(b',') => {
-                return Err(self.syntax(line, start + 2, "comma is the implicit delimiter"));
-            }
-            _ => Delimiter::Comma,
+        let raw_declaration = content.split_at(close).0.split_at(start + 1).1;
+        let (declaration, delimiter) = if let Some(body) = raw_declaration.strip_suffix('|') {
+            (body, Delimiter::Pipe)
+        } else if let Some(body) = raw_declaration.strip_suffix('\t') {
+            (body, Delimiter::Tab)
+        } else if raw_declaration.ends_with(',') {
+            return Err(self.syntax(line, start + 2, "comma is the implicit delimiter"));
+        } else {
+            (raw_declaration, Delimiter::Comma)
         };
         let keyed = declaration.ends_with(':');
-        if keyed {
-            declaration = &declaration[..declaration.len() - 1];
-        }
+        let declaration = declaration.strip_suffix(':').unwrap_or(declaration);
         if let Some(colon) = raw_declaration.find(':') {
-            let suffix = &raw_declaration[colon + 1..];
+            let suffix = raw_declaration.split_at(colon + 1).1;
             if !keyed
                 || colon == 0
-                || !raw_declaration[..colon]
+                || !raw_declaration
+                    .split_at(colon)
+                    .0
                     .bytes()
                     .all(|byte| byte.is_ascii_digit())
                 || !matches!(suffix, "" | "|" | "\t")
@@ -888,7 +982,11 @@ impl<R: BufRead> Decoder<R> {
         if content.as_bytes().get(cursor) == Some(&b'{') {
             let field_close = find_closing(content.as_bytes(), cursor, b'{', b'}')
                 .ok_or_else(|| self.syntax(line, cursor + 1, "unterminated field list"))?;
-            fields = self.parse_fields(&content[cursor + 1..field_close], delimiter, line)?;
+            fields = self.parse_fields(
+                content.split_at(field_close).0.split_at(cursor + 1).1,
+                delimiter,
+                line,
+            )?;
             if fields.is_empty() {
                 return Err(self.syntax(line, cursor + 1, "tabular field list cannot be empty"));
             }
@@ -902,11 +1000,15 @@ impl<R: BufRead> Decoder<R> {
             declared,
             delimiter,
             fields,
-            inline: trim_spaces(&content[cursor + 1..]).to_owned(),
+            inline: trim_spaces(content.split_at(cursor + 1).1).to_owned(),
             keyed,
         })
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Each brace and separator consumes at least one byte in this allocated field list."
+    )]
     fn field_ranges<'a>(
         &self,
         text: &'a str,
@@ -938,7 +1040,7 @@ impl<R: BufRead> Decoder<R> {
                     if ranges.len() >= self.config.maximum_fields {
                         return Err(self.resource("fields"));
                     }
-                    ranges.push(&text[start..index]);
+                    ranges.push(text.split_at(index).0.split_at(start).1);
                     start = index + 1;
                 }
                 b',' | b'|' | b'\t' if byte != delimiter.byte() => {
@@ -954,7 +1056,7 @@ impl<R: BufRead> Decoder<R> {
         if ranges.len() >= self.config.maximum_fields {
             return Err(self.resource("fields"));
         }
-        ranges.push(&text[start..]);
+        ranges.push(text.split_at(start).1);
         Ok(ranges)
     }
 
@@ -968,6 +1070,10 @@ impl<R: BufRead> Decoder<R> {
         self.parse_fields_inner(text, delimiter, line, 1, &mut field_count, &mut name_bytes)
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Nested groups and all delimiter positions are bounded by header bytes. Error columns add at most two."
+    )]
     fn parse_fields_inner(
         &self,
         text: &str,
@@ -993,7 +1099,10 @@ impl<R: BufRead> Decoder<R> {
                 if open == 0 {
                     return Err(self.syntax(line, 1, "nested field group requires a name"));
                 }
-                if matches!(entry.as_bytes()[open - 1], b' ' | b'\t') {
+                if matches!(
+                    entry.as_bytes().get(..open).and_then(|head| head.last()),
+                    Some(b' ' | b'\t')
+                ) {
                     return Err(self.syntax(line, open, "whitespace before nested field group"));
                 }
                 let close = find_closing(entry.as_bytes(), open, b'{', b'}').ok_or_else(|| {
@@ -1006,7 +1115,10 @@ impl<R: BufRead> Decoder<R> {
                         "characters follow nested field group",
                     ));
                 }
-                (&entry[..open], Some((open, &entry[open + 1..close])))
+                (
+                    entry.split_at(open).0,
+                    Some((open, entry.split_at(close).0.split_at(open + 1).1)),
+                )
             } else {
                 (entry, None)
             };
@@ -1095,6 +1207,10 @@ impl<R: BufRead> Decoder<R> {
         }
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Token positions are bounded by an allocated line and escape lookahead adds at most five. Column and index are each at most isize::MAX plus the one-based offset."
+    )]
     fn quoted(&self, token: &str, line: &Line, column: usize) -> Result<String, DecodeError> {
         let bytes = token.as_bytes();
         if bytes.first() != Some(&b'"') {
@@ -1102,8 +1218,8 @@ impl<R: BufRead> Decoder<R> {
         }
         let mut output = String::new();
         let mut index = 1;
-        while index < bytes.len() {
-            match bytes[index] {
+        while let Some(&byte) = bytes.get(index) {
+            match byte {
                 b'"' => {
                     if index + 1 != bytes.len() {
                         return Err(self.syntax(
@@ -1131,7 +1247,8 @@ impl<R: BufRead> Decoder<R> {
                                 "invalid Unicode escape",
                             ));
                         }
-                        let text = std::str::from_utf8(digits).expect("validated ASCII hex");
+                        let text = std::str::from_utf8(digits)
+                            .map_err(|_| self.syntax(line, column, "invalid Unicode escape"))?;
                         let code = u32::from_str_radix(text, 16).map_err(|_| {
                             self.syntax(line, column + index, "invalid Unicode escape")
                         })?;
@@ -1158,10 +1275,13 @@ impl<R: BufRead> Decoder<R> {
                     }
                 }
                 _ => {
-                    let tail = std::str::from_utf8(&bytes[index..]).map_err(|_| {
+                    let tail = std::str::from_utf8(bytes.split_at(index).1).map_err(|_| {
                         self.syntax(line, column + index, "invalid UTF-8 in string")
                     })?;
-                    let character = tail.chars().next().expect("non-empty UTF-8 tail");
+                    let character = tail
+                        .chars()
+                        .next()
+                        .ok_or_else(|| self.syntax(line, column, "incomplete string"))?;
                     output.push(character);
                     index += character.len_utf8() - 1;
                 }
@@ -1176,6 +1296,7 @@ impl<R: BufRead> Decoder<R> {
         if self.started {
             while !self.frames.is_empty() {
                 let synthetic = Line {
+                    end: self.byte_offset,
                     text: String::new(),
                     start: self.byte_offset,
                     number: self.line_number.max(1),
@@ -1193,6 +1314,10 @@ impl<R: BufRead> Decoder<R> {
         Ok(())
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Whitespace counts partition a single line and the indent divisor is checked for zero before use."
+    )]
     fn indentation<'a>(&self, line: &'a Line) -> Result<(usize, &'a str), DecodeError> {
         let prefix = if line.number == 1 && line.text.starts_with('\u{feff}') {
             '\u{feff}'.len_utf8()
@@ -1221,7 +1346,10 @@ impl<R: BufRead> Decoder<R> {
         if self.config.strict && spaces % self.config.indent_size != 0 {
             return Err(self.syntax(line, 1, "indentation is not a whole depth unit"));
         }
-        Ok((tabs + spaces / self.config.indent_size, &line.text[end..]))
+        Ok((
+            tabs + spaces / self.config.indent_size,
+            line.text.split_at(end).1,
+        ))
     }
 
     fn ensure_depth(&self) -> Result<(), DecodeError> {
@@ -1241,20 +1369,29 @@ impl<R: BufRead> Decoder<R> {
     }
 
     fn line_span(&self, line: &Line) -> Span {
-        Span::new(self.source, line.start, line.start + line.text.len() as u64)
+        Span::new(self.source, line.start, line.end)
     }
 
     #[allow(clippy::unused_self)]
     fn syntax(&self, line: &Line, column: usize, message: &str) -> DecodeError {
+        let bom = line.number == 1 && line.text.starts_with('\u{feff}');
+        let Some(byte) = line
+            .start
+            .checked_add(if bom { 3 } else { 0 })
+            .and_then(|start| start.checked_add(crate::byte_count(column.saturating_sub(1))))
+        else {
+            return self.resource("byte-offset");
+        };
+        let Some(column) = crate::byte_count(column).checked_add(u64::from(bom)) else {
+            return self.resource("column");
+        };
+        let position = SourcePosition {
+            byte,
+            line: line.number,
+            column,
+        };
         DecodeError::Syntax {
-            position: SourcePosition {
-                byte: line.start
-                    + usize::from(line.number == 1 && line.text.starts_with('\u{feff}')) as u64 * 3
-                    + column.saturating_sub(1) as u64,
-                line: line.number,
-                column: column as u64
-                    + usize::from(line.number == 1 && line.text.starts_with('\u{feff}')) as u64,
-            },
+            position,
             message: message.into(),
         }
     }
@@ -1277,6 +1414,10 @@ impl<R: BufRead> Decoder<R> {
             if available.is_empty() {
                 break;
             }
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "The newline position is within the available byte slice."
+            )]
             let take = available
                 .iter()
                 .position(|byte| *byte == b'\n')
@@ -1287,10 +1428,10 @@ impl<R: BufRead> Decoder<R> {
                     .maximum_line_bytes
                     .saturating_add(1)
                     .saturating_sub(bytes.len());
-                bytes.extend_from_slice(&available[..take.min(remaining)]);
+                bytes.extend_from_slice(available.split_at(take.min(remaining)).0);
                 exceeded = bytes.len() > self.config.maximum_line_bytes;
             }
-            consumed = consumed.saturating_add(take as u64);
+            consumed = consumed.saturating_add(crate::byte_count(take));
             let ended = available.get(take.saturating_sub(1)) == Some(&b'\n');
             self.reader.consume(take);
             if ended {
@@ -1300,9 +1441,15 @@ impl<R: BufRead> Decoder<R> {
         if consumed == 0 && bytes.is_empty() {
             return Ok(None);
         }
-        self.line_number += 1;
+        self.line_number = self
+            .line_number
+            .checked_add(1)
+            .ok_or_else(|| self.resource("line-number"))?;
         let start = self.byte_offset;
-        self.byte_offset = self.byte_offset.saturating_add(consumed);
+        self.byte_offset = self
+            .byte_offset
+            .checked_add(consumed)
+            .ok_or_else(|| self.resource("byte-offset"))?;
         if exceeded {
             return Err(self.resource("line-bytes"));
         }
@@ -1315,15 +1462,23 @@ impl<R: BufRead> Decoder<R> {
         while bytes.last() == Some(&b' ') {
             bytes.pop();
         }
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "The valid UTF-8 prefix lies within the consumed line whose end was checked above."
+        )]
         let text = String::from_utf8(bytes).map_err(|error| DecodeError::Syntax {
             position: SourcePosition {
-                byte: start + error.utf8_error().valid_up_to() as u64,
+                byte: start + crate::byte_count(error.utf8_error().valid_up_to()),
                 line: self.line_number,
-                column: error.utf8_error().valid_up_to() as u64 + 1,
+                column: crate::byte_count(error.utf8_error().valid_up_to()) + 1,
             },
             message: "invalid UTF-8".into(),
         })?;
+        let end = start
+            .checked_add(crate::byte_count(text.len()))
+            .ok_or_else(|| self.resource("byte-offset"))?;
         Ok(Some(Line {
+            end,
             text,
             start,
             number: self.line_number,
@@ -1379,9 +1534,9 @@ fn find_closing(bytes: &[u8], start: usize, open: u8, close: u8) -> Option<usize
         } else if byte == b'"' {
             quoted = !quoted;
         } else if !quoted && byte == open {
-            depth += 1;
+            depth = depth.checked_add(1)?;
         } else if !quoted && byte == close {
-            depth -= 1;
+            depth = depth.checked_sub(1)?;
             if depth == 0 {
                 return Some(index);
             }
@@ -1394,6 +1549,10 @@ fn trim_spaces(text: &str) -> &str {
     text.trim_matches(' ')
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "A matched ASCII delimiter consumes exactly one byte within the input."
+)]
 fn split_delimited(text: &str, delimiter: Delimiter) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();
@@ -1411,11 +1570,11 @@ fn split_delimited(text: &str, delimiter: Delimiter) -> Vec<&str> {
         } else if byte == b'"' {
             quoted = !quoted;
         } else if byte == delimiter.byte() && !quoted {
-            values.push(trim_spaces(&text[start..index]));
+            values.push(trim_spaces(text.split_at(index).0.split_at(start).1));
             start = index + 1;
         }
     }
-    values.push(trim_spaces(&text[start..]));
+    values.push(trim_spaces(text.split_at(start).1));
     values
 }
 

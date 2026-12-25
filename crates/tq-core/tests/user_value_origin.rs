@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Runtime value-origin behavior for managed assignments.
 
 use tq_core::{ResolveOptions, Value, Vm, VmError, VmLimits, analyze, parse, resolve};

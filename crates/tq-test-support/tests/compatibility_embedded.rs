@@ -61,7 +61,7 @@ fn committed_denial_cases_execute_the_real_embedded_api_and_record_its_identity(
             assert_eq!(observation.process_status, Some(ProcessStatus::Exited));
             assert_eq!(observation.exit_code, Some(5));
             assert_eq!(observation.error_class, Some(ErrorClass::RuntimePolicy));
-            assert_eq!(observation.results, [] as [serde_json::Value; 0]);
+            assert_eq!(observation.results, <[serde_json::Value; 0]>::default());
             assert_eq!(observation.stdout_hex.as_deref(), Some(""));
             assert!(observation.stderr_hex.is_some());
             formats.insert(serde_json::to_string(&observation.input_format).unwrap());
@@ -124,7 +124,7 @@ fn selected_authority_is_denied_while_the_other_authority_is_admitted() {
         .unwrap();
         assert_eq!(outcome.exit_code, Some(0));
         assert_eq!(outcome.stdout, expected);
-        assert_eq!(outcome.stderr, [] as [u8; 0]);
+        assert_eq!(outcome.stderr, <[u8; 0]>::default());
     }
     for (mode, flag) in [
         ("embedded-deny-environment", "--allow-environment"),
@@ -142,7 +142,7 @@ fn selected_authority_is_denied_while_the_other_authority_is_admitted() {
         })
         .unwrap();
         assert_eq!(outcome.exit_code, Some(2));
-        assert_eq!(outcome.stdout, [] as [u8; 0]);
+        assert_eq!(outcome.stdout, <[u8; 0]>::default());
     }
 }
 

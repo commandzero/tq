@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Process-level contracts for jq-shaped output selection.
 
 use std::io::Write;
@@ -242,6 +244,6 @@ fn default_toon_preserves_jq_result_cardinality_and_prior_outputs() {
     for query in ["empty", "1,2"] {
         let result = tq(&["--unframed", query], b"null");
         assert_ne!(result.code, 0);
-        assert_eq!(result.stdout, [] as [u8; 0]);
+        assert_eq!(result.stdout, <[u8; 0]>::default());
     }
 }

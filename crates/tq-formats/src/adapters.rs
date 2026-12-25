@@ -218,7 +218,7 @@ impl<R: Read> JsonDocumentSource<R> {
         };
         let index = self.index;
         self.index = self.index.saturating_add(1);
-        let line_number = self.reader.position().line as u64;
+        let line_number = crate::count_u64(self.reader.position().line);
         Ok(Some(Document {
             value,
             identity: self.identity.clone(),
@@ -445,7 +445,10 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
             self.terminal_resource_error = true;
             return Err(FormatError::Resource("frame-bytes"));
         }
-        self.record_bytes_seen += count;
+        self.record_bytes_seen = self
+            .record_bytes_seen
+            .checked_add(count)
+            .ok_or(FormatError::Resource("frame-bytes"))?;
         Ok(())
     }
 
@@ -453,6 +456,10 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
         let offset = self.record.len();
         for (index, byte) in bytes.iter().enumerate() {
             if *byte == b'\n' {
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "Both offsets are slice lengths, at most isize::MAX each, and the index is below the second length."
+                )]
                 self.record_newlines.push(offset + index + 1);
             }
         }
@@ -462,7 +469,7 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
         }
         self.physical_line = self
             .physical_line
-            .saturating_add(memchr::memchr_iter(b'\n', bytes).count() as u64);
+            .saturating_add(crate::count_u64(memchr::memchr_iter(b'\n', bytes).count()));
     }
 
     fn read_more(&mut self) -> Result<(), FormatError> {
@@ -536,19 +543,23 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
     fn scan_value(&mut self) -> JsonSequenceScan {
         if self.scan_token.is_none() {
             let mut start = self.scan_offset;
-            while start < self.record.len() && is_json_sequence_whitespace(self.record[start]) {
-                start += 1;
+            while self
+                .record
+                .get(start)
+                .is_some_and(|&byte| is_json_sequence_whitespace(byte))
+            {
+                start = advance_cursor(start);
             }
             self.scan_offset = start;
-            if start == self.record.len() {
+            let Some(&first_byte) = self.record.get(start) else {
                 return if self.record_boundary || self.eof {
                     JsonSequenceScan::Empty
                 } else {
                     self.compact_record();
                     JsonSequenceScan::NeedMore
                 };
-            }
-            self.scan_token = Some(match self.record[start] {
+            };
+            self.scan_token = Some(match first_byte {
                 b'{' | b'[' => JsonSequenceToken::Structured {
                     start,
                     cursor: start,
@@ -560,7 +571,7 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                 },
                 b'"' => JsonSequenceToken::String {
                     start,
-                    cursor: start + 1,
+                    cursor: advance_cursor(start),
                     escaped: false,
                     raw_bytes: 1,
                 },
@@ -591,7 +602,7 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                     // the RS-delimited line rather than a later byte.
                     self.scan_error = Some((
                         start,
-                        if matches!(self.record[start], b'f' | b't') {
+                        if matches!(first_byte, b'f' | b't') {
                             JsonSequenceErrorKind::Literal
                         } else {
                             JsonSequenceErrorKind::Numeric
@@ -602,6 +613,10 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
             });
         }
 
+        #[allow(
+            clippy::expect_used,
+            reason = "Initialization above either sets scan_token or returns a scan outcome."
+        )]
         let token = self
             .scan_token
             .expect("a JSON sequence token is initialized above");
@@ -615,9 +630,9 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                 mut string_raw_bytes,
                 mut scalar_start,
             } => {
-                while cursor < self.record.len() {
-                    let byte = self.record[cursor];
-                    cursor += 1;
+                while let Some(&byte) = self.record.get(cursor) {
+                    let byte_position = cursor;
+                    cursor = advance_cursor(cursor);
                     if in_string {
                         string_raw_bytes = string_raw_bytes.saturating_add(1);
                         if string_raw_bytes
@@ -666,7 +681,13 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                                 self.scan_token = None;
                                 return JsonSequenceScan::Invalid;
                             }
-                            depth -= 1;
+                            #[allow(
+                                clippy::arithmetic_side_effects,
+                                reason = "An unmatched closing delimiter at depth zero was rejected immediately above."
+                            )]
+                            {
+                                depth -= 1;
+                            }
                             if depth == 0 {
                                 self.scan_token = None;
                                 return JsonSequenceScan::Complete { start, end: cursor };
@@ -678,8 +699,8 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                             scalar_start = None;
                         }
                         _ => {
-                            let token_start = scalar_start.get_or_insert(cursor - 1);
-                            let token = &self.record[*token_start..cursor];
+                            let token_start = scalar_start.get_or_insert(byte_position);
+                            let token = self.record.split_at(cursor).0.split_at(*token_start).1;
                             if token.len() > self.json_options.maximum_token_bytes
                                 && !is_keyword_prefix(token)
                             {
@@ -713,9 +734,8 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                 mut escaped,
                 mut raw_bytes,
             } => {
-                while cursor < self.record.len() {
-                    let byte = self.record[cursor];
-                    cursor += 1;
+                while let Some(&byte) = self.record.get(cursor) {
+                    cursor = advance_cursor(cursor);
                     raw_bytes = raw_bytes.saturating_add(1);
                     if raw_bytes
                         > self
@@ -752,13 +772,10 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                 }
             }
             JsonSequenceToken::Number { start, mut cursor } => {
-                while cursor < self.record.len()
-                    && matches!(
-                        self.record[cursor],
-                        b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'
-                    )
-                {
-                    cursor += 1;
+                while self.record.get(cursor).is_some_and(|&byte| {
+                    matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+                }) {
+                    cursor = advance_cursor(cursor);
                     if cursor.saturating_sub(start) > self.json_options.maximum_token_bytes {
                         self.scan_resource = Some(JsonLimit::TokenBytes);
                         self.scan_token = None;
@@ -773,7 +790,11 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                     } else {
                         JsonSequenceScan::NeedMore
                     }
-                } else if is_json_sequence_token_delimiter(self.record[cursor]) {
+                } else if self
+                    .record
+                    .get(cursor)
+                    .is_some_and(|&byte| is_json_sequence_token_delimiter(byte))
+                {
                     self.scan_token = None;
                     JsonSequenceScan::Complete { start, end: cursor }
                 } else {
@@ -787,15 +808,15 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                 mut cursor,
                 expected,
             } => {
-                while cursor < self.record.len() && cursor - start < expected.len() {
-                    if self.record[cursor] != expected[cursor - start] {
+                while cursor < self.record.len() && cursor.abs_diff(start) < expected.len() {
+                    if self.record.get(cursor) != expected.get(cursor.abs_diff(start)) {
                         self.scan_error = Some((cursor, JsonSequenceErrorKind::Literal));
                         self.scan_token = None;
                         return JsonSequenceScan::Invalid;
                     }
-                    cursor += 1;
+                    cursor = advance_cursor(cursor);
                 }
-                if cursor - start < expected.len() {
+                if cursor.abs_diff(start) < expected.len() {
                     self.scan_token = Some(JsonSequenceToken::Literal {
                         start,
                         cursor,
@@ -820,7 +841,11 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                     } else {
                         JsonSequenceScan::NeedMore
                     }
-                } else if is_json_sequence_token_delimiter(self.record[cursor]) {
+                } else if self
+                    .record
+                    .get(cursor)
+                    .is_some_and(|&byte| is_json_sequence_token_delimiter(byte))
+                {
                     self.scan_token = None;
                     JsonSequenceScan::Complete { start, end: cursor }
                 } else {
@@ -831,10 +856,13 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
             }
             JsonSequenceToken::Word { start, mut cursor } => {
                 while cursor < self.record.len()
-                    && !is_json_sequence_token_delimiter(self.record[cursor])
+                    && !self
+                        .record
+                        .get(cursor)
+                        .is_some_and(|&byte| is_json_sequence_token_delimiter(byte))
                 {
-                    cursor += 1;
-                    let token = &self.record[start..cursor];
+                    cursor = advance_cursor(cursor);
+                    let token = self.record.split_at(cursor).0.split_at(start).1;
                     if token.len() > self.json_options.maximum_token_bytes
                         && !is_keyword_prefix(token)
                     {
@@ -860,12 +888,12 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
     }
 
     fn line_number(&self, end: usize) -> u64 {
-        self.record_line.saturating_add(
+        self.record_line.saturating_add(crate::count_u64(
             self.record_newlines
                 .iter()
                 .take_while(|newline| **newline < end)
-                .count() as u64,
-        )
+                .count(),
+        ))
     }
 
     fn jq_line_column(&self, offset: usize, boundary_invalid: bool) -> (u64, u64) {
@@ -875,7 +903,10 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
             if matches!(self.record.get(end), Some(b'\x0b' | b'\x0c')) {
                 end = end.saturating_add(1).min(self.record.len());
                 zero_column = true;
-            } else if let Some(relative) = self.record[end..]
+            } else if let Some(relative) = self
+                .record
+                .split_at(end)
+                .1
                 .iter()
                 .position(|byte| matches!(*byte, b'\n' | b'\r'))
             {
@@ -885,7 +916,7 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
         }
         let mut line = self.record_line;
         let mut column = self.record_column.saturating_sub(1);
-        for byte in &self.record[..end] {
+        for byte in self.record.split_at(end).0 {
             if matches!(*byte, b'\n' | b'\r' | b'\x0b' | b'\x0c') {
                 line = line.saturating_add(1);
                 column = 0;
@@ -922,7 +953,12 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                 "Expected separator between values at line {line}, column {column} (need RS to resync)"
             );
         }
-        let value = &self.record[start.min(self.record.len())..end.min(self.record.len())];
+        let value = self
+            .record
+            .split_at(end.min(self.record.len()))
+            .0
+            .split_at(start.min(end).min(self.record.len()))
+            .1;
         if detail.starts_with("expected JSON value") || detail.starts_with("expected object key") {
             match value.last() {
                 Some(b']') if value.get(value.len().saturating_sub(2)) == Some(&b',') => {
@@ -955,26 +991,30 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
         if consumed < COMPACTION_THRESHOLD || consumed.saturating_mul(2) < self.record.len() {
             return;
         }
-        let consumed_newlines = self
-            .record_newlines
-            .iter()
-            .take_while(|newline| **newline <= consumed)
-            .count() as u64;
+        let consumed_newlines = crate::count_u64(
+            self.record_newlines
+                .iter()
+                .take_while(|newline| **newline <= consumed)
+                .count(),
+        );
         let consumed_column = self
             .record_newlines
             .iter()
             .take_while(|newline| **newline <= consumed)
             .last()
             .map_or_else(
-                || self.record_column.saturating_add(consumed as u64),
-                |newline| consumed.saturating_sub(*newline).saturating_add(1) as u64,
+                || {
+                    self.record_column
+                        .saturating_add(crate::count_u64(consumed))
+                },
+                |newline| crate::count_u64(consumed.saturating_sub(*newline).saturating_add(1)),
             );
         self.record_line = self.record_line.saturating_add(consumed_newlines);
         self.record_column = consumed_column;
         self.record.drain(..consumed);
         self.record_newlines.retain(|newline| *newline > consumed);
         for newline in &mut self.record_newlines {
-            *newline -= consumed;
+            *newline = newline.abs_diff(consumed);
         }
         self.scan_offset = 0;
     }
@@ -1000,9 +1040,9 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
             if take > 0 {
                 self.charge_frame_bytes(take)?;
                 let available = self.reader.fill_buf().map_err(FormatError::Io)?;
-                self.physical_line = self
-                    .physical_line
-                    .saturating_add(memchr::memchr_iter(b'\n', &available[..take]).count() as u64);
+                self.physical_line = self.physical_line.saturating_add(crate::count_u64(
+                    memchr::memchr_iter(b'\n', available.split_at(take).0).count(),
+                ));
                 self.reader.consume(take);
             }
             if found_rs && take == 0 {
@@ -1074,7 +1114,10 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                     .unwrap_or((self.scan_offset, JsonSequenceErrorKind::Generic));
                 let has_position = self.record_boundary
                     || self.eof
-                    || self.record[scan_error.0..]
+                    || self
+                        .record
+                        .split_at(scan_error.0)
+                        .1
                         .iter()
                         .any(|byte| matches!(*byte, b'\n' | b'\r' | b'\x0b' | b'\x0c'));
                 let message = has_position.then(|| self.jq_scan_error(scan_error.0, scan_error.1));
@@ -1098,7 +1141,10 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                     }),
                 })));
             };
-            let value = match parse_json_record(&self.record[start..end], self.json_options) {
+            let value = match parse_json_record(
+                self.record.split_at(end).0.split_at(start).1,
+                self.json_options,
+            ) {
                 Ok(value) => value,
                 Err(error) => {
                     if matches!(error, JsonInputError::Limit { .. }) {
@@ -1118,7 +1164,10 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
             };
             let truncated_number = matches!(&value, Value::Number(_))
                 && (self.record_boundary || self.eof)
-                && self.record[end..]
+                && self
+                    .record
+                    .split_at(end)
+                    .1
                     .iter()
                     .all(|byte| is_json_sequence_whitespace(*byte))
                 && !self.last_byte.is_some_and(is_json_sequence_whitespace);
@@ -1129,8 +1178,8 @@ impl<R: BufRead> JsonSequenceDocumentSource<R> {
                 // instead points one column after the final digit.
                 if self.record_boundary
                     && !self.eof
-                    && !self.record[..end].contains(&b'\n')
-                    && !self.record[..end].contains(&b'\r')
+                    && !self.record.split_at(end).0.contains(&b'\n')
+                    && !self.record.split_at(end).0.contains(&b'\r')
                 {
                     column = column.saturating_add(1);
                 }
@@ -1222,7 +1271,13 @@ pub fn decode_bytes(
                         });
                     }
                     crate::NativeInputObservation::Event(_) => {
-                        unreachable!("Document representation")
+                        #[allow(
+                            clippy::unreachable,
+                            reason = "The document representation selects a source that cannot emit structural events."
+                        )]
+                        {
+                            unreachable!("Document representation")
+                        }
                     }
                 }
             }
@@ -1248,7 +1303,13 @@ pub fn decode_bytes(
                 | InputFormat::Json5
                 | InputFormat::JsonLines
                 | InputFormat::ToonSequence => {
-                    unreachable!("probe candidate")
+                    #[allow(
+                        clippy::unreachable,
+                        reason = "The bounded format probe cannot select metadata-only formats, explicit framing or Auto."
+                    )]
+                    {
+                        unreachable!("probe candidate")
+                    }
                 }
             }
         }
@@ -1307,7 +1368,8 @@ impl<R: BufRead> JsonLinesDocumentSource<R> {
                     resource: "source-bytes",
                 });
             }
-            self.line.extend_from_slice(&available[..content_bytes]);
+            self.line
+                .extend_from_slice(available.split_at(content_bytes).0);
             self.reader.consume(consumed);
             self.source_bytes = next_source_bytes;
             if newline.is_some() {
@@ -1394,6 +1456,10 @@ fn decode_json_line(
         options.maximum_depth,
         options.maximum_token_bytes,
     );
+    #[allow(
+        clippy::expect_used,
+        reason = "Every check failure calls reject, which stores the resource name before returning."
+    )]
     guard.check(bytes).map_err(|_| FormatError::ResourceLine {
         identity: identity.to_owned(),
         line: physical_line,
@@ -1468,6 +1534,10 @@ pub(crate) fn validate_document_value(
 ///
 /// Returns combined bounded context when no candidate can safely inspect the
 /// prefix, such as invalid UTF-8 shared by every structured parser.
+#[allow(
+    clippy::too_many_lines,
+    reason = "Probe precedence and candidate rejection evidence are evaluated together in one ordered pass."
+)]
 pub fn probe_format(
     bytes: &[u8],
     maximum_lookahead_bytes: usize,
@@ -1475,26 +1545,28 @@ pub fn probe_format(
     let inspected = bytes.len().min(maximum_lookahead_bytes);
     // A leading RS commits at the byte boundary; payload errors belong to
     // the sequence parser, not UTF-8 validation of the probe suffix.
-    if let Some(position) = bytes[..inspected]
+    if let Some(position) = bytes
+        .split_at(inspected)
+        .0
         .iter()
         .position(|&byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
-        && bytes[position] == 0x1e
+        && bytes.get(position) == Some(&0x1e)
     {
         return Ok(ProbeReport {
             selected: InputFormat::JsonSequence,
             lookahead_bytes: inspected,
-            commitment_bytes: position + 1,
+            commitment_bytes: advance_cursor(position),
             rejections: Vec::new(),
         });
     }
     let text_end = probe_text_end(bytes, inspected)?;
-    let text = std::str::from_utf8(&bytes[..text_end])
+    let text = std::str::from_utf8(bytes.split_at(text_end).0)
         .map_err(|error| invalid_probe_utf8(error.valid_up_to()))?;
     let (start, unfinished_comment, toon_preamble) = initial_probe_content(text);
     let meaningful = if unfinished_comment {
         ""
     } else {
-        &text[start..]
+        text.split_at(start).1
     };
     let trimmed = meaningful.trim_start_matches([' ', '\t', '\r', '\n']);
     let first_line = trimmed.lines().next().unwrap_or("");
@@ -1553,7 +1625,8 @@ pub fn probe_format(
         0
     } else {
         start.saturating_add(
-            text[start..]
+            text.split_at(start)
+                .1
                 .find('\n')
                 .unwrap_or_else(|| text.len().saturating_sub(start)),
         )
@@ -1584,13 +1657,17 @@ fn invalid_probe_utf8(offset: usize) -> FormatError {
     }
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "UTF-8 prefix positions returned by valid_up_to are within the slice and include at most four lookahead bytes."
+)]
 fn utf8_completion(bytes: &[u8], inspected: usize) -> Result<Option<(usize, usize)>, FormatError> {
-    let prefix = &bytes[..inspected];
+    let prefix = bytes.split_at(inspected).0;
     match std::str::from_utf8(prefix) {
         Ok(_) => Ok(None),
         Err(error) if error.error_len().is_some() => {
             let start = error.valid_up_to();
-            let lead = prefix[start];
+            let lead = *prefix.get(start).ok_or_else(|| invalid_probe_utf8(start))?;
             let width = match lead {
                 0xC2..=0xDF => 2,
                 0xE0..=0xEF => 3,
@@ -1604,7 +1681,7 @@ fn utf8_completion(bytes: &[u8], inspected: usize) -> Result<Option<(usize, usiz
                 .take(start + width)
                 .skip(start + 1)
             {
-                if !valid_utf8_continuation(lead, index - start, byte) {
+                if !valid_utf8_continuation(lead, index.abs_diff(start), byte) {
                     return Err(invalid_probe_utf8(index));
                 }
             }
@@ -1612,7 +1689,7 @@ fn utf8_completion(bytes: &[u8], inspected: usize) -> Result<Option<(usize, usiz
         }
         Err(error) => {
             let start = error.valid_up_to();
-            let lead = prefix[start];
+            let lead = *prefix.get(start).ok_or_else(|| invalid_probe_utf8(start))?;
             let width = match lead {
                 0xC2..=0xDF => 2,
                 0xE0..=0xEF => 3,
@@ -1620,7 +1697,7 @@ fn utf8_completion(bytes: &[u8], inspected: usize) -> Result<Option<(usize, usiz
                 _ => return Err(invalid_probe_utf8(start)),
             };
             for (index, byte) in prefix.iter().copied().enumerate().skip(start + 1) {
-                if !valid_utf8_continuation(lead, index - start, byte) {
+                if !valid_utf8_continuation(lead, index.abs_diff(start), byte) {
                     return Err(invalid_probe_utf8(index));
                 }
             }
@@ -1650,26 +1727,30 @@ fn probe_text_end(bytes: &[u8], inspected: usize) -> Result<usize, FormatError> 
     if bytes.len() < end {
         return Err(invalid_probe_utf8(start));
     }
-    let lead = bytes[start];
+    let lead = *bytes.get(start).ok_or_else(|| invalid_probe_utf8(start))?;
     for (index, byte) in bytes.iter().copied().enumerate().take(end).skip(inspected) {
-        if !valid_utf8_continuation(lead, index - start, byte) {
+        if !valid_utf8_continuation(lead, index.abs_diff(start), byte) {
             return Err(invalid_probe_utf8(index));
         }
     }
     Ok(end)
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The offset advances only by complete lines including their matched ASCII newline."
+)]
 fn initial_probe_content(text: &str) -> (usize, bool, bool) {
     let has_bom = text.starts_with('\u{feff}');
     let mut offset = if has_bom { '\u{feff}'.len_utf8() } else { 0 };
     let mut has_comment = false;
     loop {
-        let remaining = &text[offset..];
+        let remaining = text.split_at(offset).1;
         if remaining.is_empty() {
             return (offset, false, has_bom || has_comment);
         }
         let line_end = remaining.find('\n').unwrap_or(remaining.len());
-        let line = &remaining[..line_end];
+        let line = remaining.split_at(line_end).0;
         if line.chars().all(char::is_whitespace) {
             if line_end == remaining.len() {
                 return (text.len(), false, has_bom || has_comment);
@@ -1751,7 +1832,11 @@ pub fn probe_reader<R: Read>(
                 return Err(invalid_probe_utf8(start));
             }
             let position = prefix.len();
-            if !valid_utf8_continuation(prefix[start], position - start, byte[0]) {
+            if !valid_utf8_continuation(
+                *prefix.get(start).ok_or_else(|| invalid_probe_utf8(start))?,
+                position.abs_diff(start),
+                byte[0],
+            ) {
                 return Err(invalid_probe_utf8(position));
             }
             prefix.push(byte[0]);
@@ -1774,14 +1859,14 @@ fn probe_commit_boundary(bytes: &[u8], maximum_lookahead_bytes: usize) -> bool {
     let Ok(text_end) = probe_text_end(bytes, bytes.len().min(maximum_lookahead_bytes)) else {
         return false;
     };
-    let Ok(text) = std::str::from_utf8(&bytes[..text_end]) else {
+    let Ok(text) = std::str::from_utf8(bytes.split_at(text_end).0) else {
         return false;
     };
     let (start, unfinished_comment, _) = initial_probe_content(text);
     if unfinished_comment {
         return false;
     }
-    let meaningful = &text[start..];
+    let meaningful = text.split_at(start).1;
     let trimmed = meaningful.trim_start();
     if trimmed.is_empty() {
         return false;
@@ -1811,13 +1896,11 @@ fn root_toon_array_header_prefix(line: &str) -> bool {
     if digit_end == 0 {
         return false;
     }
-    let suffix = &declaration[digit_end..];
+    let suffix = declaration.split_at(digit_end).1;
     if suffix.is_empty() {
         return true;
     }
-    if let Some(close) = suffix.find(']') {
-        let header_suffix = &suffix[..close];
-        let after = &suffix[close + 1..];
+    if let Some((header_suffix, after)) = suffix.split_once(']') {
         return header_suffix
             .bytes()
             .all(|byte| matches!(byte, b':' | b',' | b'|' | b'\t'))
@@ -1837,7 +1920,7 @@ fn root_toon_array_header_fragment(line: &str) -> bool {
     if digit_end == 0 {
         return false;
     }
-    let suffix = &declaration[digit_end..];
+    let suffix = declaration.split_at(digit_end).1;
     !suffix.is_empty()
         && !suffix.contains(']')
         && suffix
@@ -1847,22 +1930,22 @@ fn root_toon_array_header_fragment(line: &str) -> bool {
 
 fn root_toon_array_header(line: &str) -> bool {
     let line = line.trim_start();
-    let Some(close) = line.find(']') else {
+    let Some((declaration, after)) = line.strip_prefix('[').and_then(|rest| rest.split_once(']'))
+    else {
         return false;
     };
-    let declaration = &line[1..close];
     let digit_end = declaration.bytes().take_while(u8::is_ascii_digit).count();
     if digit_end == 0 {
         return false;
     }
-    let suffix = &declaration[digit_end..];
+    let suffix = declaration.split_at(digit_end).1;
     if !suffix
         .bytes()
         .all(|byte| matches!(byte, b':' | b',' | b'|' | b'\t'))
     {
         return false;
     }
-    let after = &line[close + 1..];
+
     if suffix.contains(':') {
         after.is_empty() || after.starts_with([':', '{'])
     } else {
@@ -2054,13 +2137,25 @@ pub fn decode_yaml(
             value,
             identity: identity.clone(),
             format: InputFormat::Yaml,
-            index: index as u64,
-            line_number: index as u64 + 1,
+            index: crate::count_u64(index),
+            line_number: crate::count_u64(advance_cursor(index)),
         });
     }
     Ok(documents)
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Called after matching a byte or visiting an allocated document, both bounded by isize::MAX."
+)]
+fn advance_cursor(cursor: usize) -> usize {
+    cursor + 1
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Only digits and punctuation matched within the input advance this byte cursor."
+)]
 fn is_json_number(bytes: &[u8]) -> bool {
     let bytes = bytes.trim_ascii();
     let mut index = usize::from(bytes.first() == Some(&b'-'));
@@ -2313,7 +2408,13 @@ mod tests {
                 return Ok(0);
             }
             output[0] = self.bytes[self.offset];
-            self.offset += 1;
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "This fixture reader advances by one only when an input byte is present."
+            )]
+            {
+                self.offset += 1;
+            }
             Ok(1)
         }
     }

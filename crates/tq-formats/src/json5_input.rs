@@ -56,7 +56,7 @@ impl Builder {
     }
 
     fn copy(&mut self, source: &str, start: usize, end: usize) {
-        self.text.push_str(&source[start..end]);
+        self.text.push_str(source.split_at(end).0.split_at(start).1);
         self.source_offsets.extend(start..end);
     }
 
@@ -75,6 +75,10 @@ impl Builder {
     }
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Advances follow matched bytes, scalar widths or comment terminators in the same source slice."
+)]
 pub(crate) fn preprocess(
     source: &str,
     maximum_token_bytes: usize,
@@ -85,9 +89,11 @@ pub(crate) fn preprocess(
     let mut index = 0;
     let mut depth = 0usize;
 
-    while index < bytes.len() {
-        if bytes[index..].starts_with(b"//") {
-            let end = bytes[index..]
+    while let Some(&byte) = bytes.get(index) {
+        if bytes.split_at(index).1.starts_with(b"//") {
+            let end = bytes
+                .split_at(index)
+                .1
                 .iter()
                 .position(|byte| *byte == b'\n' || *byte == b'\r')
                 .map_or(bytes.len(), |offset| index + offset);
@@ -95,8 +101,10 @@ pub(crate) fn preprocess(
             index = end;
             continue;
         }
-        if bytes[index..].starts_with(b"/*") {
-            let end = bytes[index + 2..]
+        if bytes.split_at(index).1.starts_with(b"/*") {
+            let end = bytes
+                .split_at(index + 2)
+                .1
                 .windows(2)
                 .position(|window| window == b"*/")
                 .map_or(bytes.len(), |offset| index + 2 + offset + 2);
@@ -104,16 +112,16 @@ pub(crate) fn preprocess(
             index = end;
             continue;
         }
-        if bytes[index..].starts_with(b"\"\"\"") {
+        if bytes.split_at(index).1.starts_with(b"\"\"\"") {
             normalize_triple_string(source, &mut index, maximum_token_bytes, &mut output)?;
             continue;
         }
-        if matches!(bytes[index], b'\'' | b'"') {
+        if matches!(byte, b'\'' | b'"') {
             copy_quoted_string(source, &mut index, maximum_token_bytes, &mut output)?;
             continue;
         }
 
-        match bytes[index] {
+        match byte {
             b'{' | b'[' => {
                 depth = depth.saturating_add(1);
                 if depth > maximum_depth {
@@ -135,10 +143,13 @@ pub(crate) fn preprocess(
                 }
                 let start = index;
                 while index < bytes.len() && delimiter_width(source, index).is_none() {
-                    let width = source[index..]
-                        .chars()
-                        .next()
-                        .expect("character boundary")
+                    let width = source
+                        .get(index..)
+                        .and_then(|tail| tail.chars().next())
+                        .ok_or(PreprocessError::Parse {
+                            offset: index,
+                            message: "invalid token boundary",
+                        })?
                         .len_utf8();
                     index += width;
                     check_token(index - start, maximum_token_bytes)?;
@@ -151,6 +162,10 @@ pub(crate) fn preprocess(
     Ok(output.finish())
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "A triple quote was matched before entry. Quote-run subtraction requires at least three quotes and all offsets lie within source."
+)]
 fn normalize_triple_string(
     source: &str,
     index: &mut usize,
@@ -163,9 +178,9 @@ fn normalize_triple_string(
     *index += 3;
     let mut token_bytes = 0usize;
     while *index < bytes.len() {
-        if bytes[*index] == b'"' {
+        if bytes.get(*index).copied() == Some(b'"') {
             let run_start = *index;
-            while *index < bytes.len() && bytes[*index] == b'"' {
+            while bytes.get(*index) == Some(&b'"') {
                 *index += 1;
             }
             let quotes = *index - run_start;
@@ -186,7 +201,13 @@ fn normalize_triple_string(
             continue;
         }
 
-        let character = source[*index..].chars().next().expect("character boundary");
+        let character = source
+            .get(*index..)
+            .and_then(|tail| tail.chars().next())
+            .ok_or(PreprocessError::Parse {
+                offset: *index,
+                message: "invalid string boundary",
+            })?;
         let width = character.len_utf8();
         token_bytes = token_bytes.saturating_add(width);
         check_token(token_bytes, maximum_token_bytes)?;
@@ -210,6 +231,10 @@ fn normalize_triple_string(
     })
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The opening quote and each subsequent byte were matched within the input before advancing."
+)]
 fn copy_quoted_string(
     source: &str,
     index: &mut usize,
@@ -217,12 +242,14 @@ fn copy_quoted_string(
     output: &mut Builder,
 ) -> Result<(), PreprocessError> {
     let bytes = source.as_bytes();
-    let quote = bytes[*index];
+    let quote = *bytes.get(*index).ok_or(PreprocessError::Parse {
+        offset: *index,
+        message: "missing quote",
+    })?;
     let start = *index;
     *index += 1;
     let mut escaped = false;
-    while *index < bytes.len() {
-        let byte = bytes[*index];
+    while let Some(&byte) = bytes.get(*index) {
         if !escaped && byte == quote {
             *index += 1;
             break;
@@ -248,7 +275,7 @@ fn check_token(bytes: usize, maximum: usize) -> Result<(), PreprocessError> {
 }
 
 fn delimiter_width(source: &str, index: usize) -> Option<usize> {
-    let byte = source.as_bytes()[index];
+    let byte = *source.as_bytes().get(index)?;
     if byte.is_ascii_whitespace()
         || matches!(
             byte,
@@ -260,10 +287,14 @@ fn delimiter_width(source: &str, index: usize) -> Option<usize> {
     if byte.is_ascii() {
         return None;
     }
-    let character = source[index..].chars().next().expect("character boundary");
+    let character = source.get(index..)?.chars().next()?;
     character.is_whitespace().then_some(character.len_utf8())
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The line and column counts are at most one plus the allocated source length."
+)]
 fn offset_for_position(input: &str, target: Position) -> usize {
     let mut line = 0usize;
     let mut column = 0usize;

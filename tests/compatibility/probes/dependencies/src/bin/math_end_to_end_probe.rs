@@ -78,7 +78,7 @@ const ACOS_INPUTS: &[Sample] = &[
     },
     Sample {
         label: "-0.9999999999999999",
-        value: -0.9999999999999999,
+        value: -0.999_999_999_999_999_9,
     },
     Sample {
         label: "-0.5",
@@ -98,7 +98,7 @@ const ACOS_INPUTS: &[Sample] = &[
     },
     Sample {
         label: "0.9999999999999999",
-        value: 0.9999999999999999,
+        value: 0.999_999_999_999_999_9,
     },
     Sample {
         label: "1",
@@ -370,7 +370,7 @@ const Y0_INPUTS: &[Sample] = &[
     },
     Sample {
         label: "0.9999999999999999",
-        value: 0.9999999999999999,
+        value: 0.999_999_999_999_999_9,
     },
     Sample {
         label: "1",
@@ -515,7 +515,7 @@ fn usage() -> &'static str {
     "usage: math_end_to_end_probe --jq ABSOLUTE_PINNED_JQ --tq ABSOLUTE_IMMUTABLE_TQ --output ABSOLUTE_TOON [--timeout-ms N]"
 }
 
-fn parse_config() -> Result<Config, Box<dyn Error>> {
+fn parse_config() -> Result<Option<Config>, Box<dyn Error>> {
     let mut jq = None;
     let mut tq = None;
     let mut output = None;
@@ -551,7 +551,7 @@ fn parse_config() -> Result<Config, Box<dyn Error>> {
             }
             "--help" | "-h" => {
                 println!("{}", usage());
-                std::process::exit(0);
+                return Ok(None);
             }
             _ => {
                 return Err(probe_error(format!(
@@ -573,12 +573,12 @@ fn parse_config() -> Result<Config, Box<dyn Error>> {
             )));
         }
     }
-    Ok(Config {
+    Ok(Some(Config {
         jq: canonical_executable(&jq, "jq")?,
         tq: canonical_executable(&tq, "tq")?,
         output,
         timeout: Duration::from_millis(timeout_ms),
-    })
+    }))
 }
 
 fn canonical_executable(path: &Path, name: &str) -> Result<PathBuf, Box<dyn Error>> {
@@ -605,7 +605,7 @@ fn fresh_home() -> Result<OwnedTempDir, Box<dyn Error>> {
 
 fn sha256(path: &Path) -> Result<String, Box<dyn Error>> {
     let digest = Sha256::digest(fs::read(path)?);
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hex(&digest))
 }
 
 fn run_process(
@@ -626,7 +626,9 @@ fn run_process(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| probe_error("timeout exceeds clock range"))?;
     let mut timed_out = false;
     loop {
         if child.try_wait()?.is_some() {
@@ -649,11 +651,19 @@ fn run_process(
 }
 
 fn quote(value: &str) -> String {
-    serde_json::to_string(value).expect("JSON string quoting cannot fail")
+    Value::String(value.to_owned()).to_string()
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    let mut output = String::new();
+    for byte in bytes {
+        #[allow(
+            clippy::expect_used,
+            reason = "Formatting a primitive byte into String cannot fail."
+        )]
+        write!(output, "{byte:02x}").expect("hexadecimal byte");
+    }
+    output
 }
 
 fn projected(value: f64) -> Option<f64> {
@@ -746,33 +756,108 @@ fn parse_output(
     }
 }
 
-fn run() -> Result<(), Box<dyn Error>> {
-    let config = parse_config()?;
-    let parent = config
-        .output
-        .parent()
-        .ok_or_else(|| probe_error("output path has no parent directory"))?;
-    if !parent.is_dir() {
-        return Err(probe_error(format!(
-            "output parent does not exist: {}",
-            parent.display()
-        )));
+#[derive(Default)]
+struct Summary {
+    total_inputs: usize,
+    exact_samples: usize,
+    differing_samples: usize,
+    process_runs: usize,
+    max_ulps: Vec<(&'static str, u64)>,
+}
+fn measure_functions(
+    report: &mut String,
+    config: &Config,
+    home: &Path,
+    issues: &mut Vec<String>,
+    summary: &mut Summary,
+) -> Result<(), Box<dyn Error>> {
+    for function in functions() {
+        summary.total_inputs = summary
+            .total_inputs
+            .checked_add(function.inputs.len())
+            .ok_or("probe counter overflow")?;
+        let query = format!(
+            "[{}] | map({})",
+            function
+                .inputs
+                .iter()
+                .map(|sample| sample.label)
+                .collect::<Vec<_>>()
+                .join(","),
+            function.query
+        );
+        let arguments = ["--null-input", "--compact-output", query.as_str()];
+        let jq = run_process(&config.jq, &arguments, config.timeout, home)?;
+        let tq = run_process(&config.tq, &arguments, config.timeout, home)?;
+        summary.process_runs = summary
+            .process_runs
+            .checked_add(2)
+            .ok_or("probe counter overflow")?;
+        let jq_values = parse_output(&jq, &function, "jq", issues);
+        let tq_values = parse_output(&tq, &function, "tq", issues);
+        let mut function_max_ulp = 0u64;
+        writeln!(report, "  - name: {}", function.name)?;
+        writeln!(report, "    query: {}", quote(&query))?;
+        writeln!(report, "    input_count: {}", function.inputs.len())?;
+        write_process(report, "jq", &jq)?;
+        write_process(report, "tq", &tq)?;
+        writeln!(report, "    samples[{}]:", function.inputs.len())?;
+        for (index, sample) in function.inputs.iter().enumerate() {
+            let jq_value = jq_values
+                .as_ref()
+                .and_then(|values| values.get(index))
+                .and_then(Value::as_f64);
+            let tq_value = tq_values
+                .as_ref()
+                .and_then(|values| values.get(index))
+                .and_then(Value::as_f64);
+            let jq_text = jq_values
+                .as_ref()
+                .and_then(|values| values.get(index))
+                .map_or_else(|| "<missing>".to_owned(), ToString::to_string);
+            let tq_text = tq_values
+                .as_ref()
+                .and_then(|values| values.get(index))
+                .map_or_else(|| "<missing>".to_owned(), ToString::to_string);
+            let safe = projected((function.apply)(sample.value));
+            let jq_ulp = ulp_distance(jq_value, safe);
+            let tq_ulp = ulp_distance(tq_value, safe);
+            let tq_vs_jq = ulp_distance(tq_value, jq_value);
+            if jq_text == tq_text {
+                summary.exact_samples = summary
+                    .exact_samples
+                    .checked_add(1)
+                    .ok_or("probe counter overflow")?;
+            } else {
+                summary.differing_samples = summary
+                    .differing_samples
+                    .checked_add(1)
+                    .ok_or("probe counter overflow")?;
+            }
+            if let Some(distance) = tq_vs_jq {
+                function_max_ulp = function_max_ulp.max(distance);
+            }
+            writeln!(report, "      - label: {}", quote(sample.label))?;
+            writeln!(report, "        jq: {}", quote(&jq_text))?;
+            writeln!(report, "        tq: {}", quote(&tq_text))?;
+            writeln!(report, "        libm: {}", quote(&json_value(safe)))?;
+            write_optional_number(report, "        jq_libm_ulp", jq_ulp)?;
+            write_optional_number(report, "        tq_libm_ulp", tq_ulp)?;
+            write_optional_number(report, "        tq_jq_ulp", tq_vs_jq)?;
+        }
+        summary.max_ulps.push((function.name, function_max_ulp));
     }
-    let mut output_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&config.output)?;
-    let expected_jq_sha256 = expected_jq_sha256()?;
-    let runtime_before = verify_runtime_libraries()?;
-    let jq_sha256 = sha256(&config.jq)?;
-    if jq_sha256 != expected_jq_sha256 {
-        return Err(probe_error(format!(
-            "--jq is not the pinned jq 1.8.1 executable for this target: expected {expected_jq_sha256}, got {jq_sha256}"
-        )));
-    }
-    let tq_sha256 = sha256(&config.tq)?;
-    let home = fresh_home()?;
-    let mut report = String::new();
+    Ok(())
+}
+
+fn write_header(
+    report: &mut String,
+    config: &Config,
+    runtime_before: &[RuntimeLibraryHash],
+    expected_jq_sha256: &str,
+    jq_sha256: &str,
+    tq_sha256: &str,
+) -> Result<(), Box<dyn Error>> {
     writeln!(report, "schema_version: 1")?;
     writeln!(report, "probe: math-end-to-end")?;
     writeln!(report, "target:")?;
@@ -788,23 +873,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         "    path: {}",
         quote(&config.jq.display().to_string())
     )?;
-    writeln!(report, "    sha256: {}", quote(&jq_sha256))?;
-    writeln!(
-        report,
-        "    expected_sha256: {}",
-        quote(expected_jq_sha256)
-    )?;
+    writeln!(report, "    sha256: {}", quote(jq_sha256))?;
+    writeln!(report, "    expected_sha256: {}", quote(expected_jq_sha256))?;
     writeln!(
         report,
         "  runtime_libraries_before[{}]:",
         runtime_before.len()
     )?;
-    for library in &runtime_before {
-        writeln!(
-            report,
-            "    - path: {}",
-            quote(library.path)
-        )?;
+    for library in runtime_before {
+        writeln!(report, "    - path: {}", quote(library.path))?;
         writeln!(report, "      sha256: {}", quote(&library.sha256))?;
     }
     writeln!(report, "  tq:")?;
@@ -813,86 +890,70 @@ fn run() -> Result<(), Box<dyn Error>> {
         "    path: {}",
         quote(&config.tq.display().to_string())
     )?;
-    writeln!(report, "    sha256: {}", quote(&tq_sha256))?;
+    writeln!(report, "    sha256: {}", quote(tq_sha256))?;
     writeln!(report, "  dependencies:")?;
     writeln!(report, "    libm: \"0.2.16\"")?;
     writeln!(report, "    serde_json: \"1.0.151\"")?;
     writeln!(report, "functions[6]:")?;
+    Ok(())
+}
+
+fn create_report(config: &Config) -> Result<fs::File, Box<dyn Error>> {
+    let parent = config
+        .output
+        .parent()
+        .ok_or_else(|| probe_error("output path has no parent directory"))?;
+    if !parent.is_dir() {
+        return Err(probe_error(format!(
+            "output parent does not exist: {}",
+            parent.display()
+        )));
+    }
+    Ok(OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&config.output)?)
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
+    let Some(config) = parse_config()? else {
+        return Ok(());
+    };
+    let mut output_file = create_report(&config)?;
+    let expected_jq_sha256 = expected_jq_sha256()?;
+    let runtime_before = verify_runtime_libraries()?;
+    let jq_sha256 = sha256(&config.jq)?;
+    if jq_sha256 != expected_jq_sha256 {
+        return Err(probe_error(format!(
+            "--jq is not the pinned jq 1.8.1 executable for this target: expected {expected_jq_sha256}, got {jq_sha256}"
+        )));
+    }
+    let tq_sha256 = sha256(&config.tq)?;
+    let home = fresh_home()?;
+    let mut report = String::new();
+    write_header(
+        &mut report,
+        &config,
+        &runtime_before,
+        expected_jq_sha256,
+        &jq_sha256,
+        &tq_sha256,
+    )?;
 
     let mut issues = Vec::new();
-    let mut total_inputs = 0usize;
-    let mut exact_samples = 0usize;
-    let mut differing_samples = 0usize;
-    let mut process_runs = 0usize;
-    let mut max_ulps = Vec::new();
+    let mut summary = Summary::default();
 
-    for function in functions() {
-        total_inputs += function.inputs.len();
-        let query = format!(
-            "[{}] | map({})",
-            function
-                .inputs
-                .iter()
-                .map(|sample| sample.label)
-                .collect::<Vec<_>>()
-                .join(","),
-            function.query
-        );
-        let arguments = ["--null-input", "--compact-output", query.as_str()];
-        let jq = run_process(&config.jq, &arguments, config.timeout, &home.path)?;
-        let tq = run_process(&config.tq, &arguments, config.timeout, &home.path)?;
-        process_runs += 2;
-        let jq_values = parse_output(&jq, &function, "jq", &mut issues);
-        let tq_values = parse_output(&tq, &function, "tq", &mut issues);
-        let mut function_max_ulp = 0u64;
-        writeln!(report, "  - name: {}", function.name)?;
-        writeln!(report, "    query: {}", quote(&query))?;
-        writeln!(report, "    input_count: {}", function.inputs.len())?;
-        write_process(&mut report, "jq", &jq)?;
-        write_process(&mut report, "tq", &tq)?;
-        writeln!(report, "    samples[{}]:", function.inputs.len())?;
-        for (index, sample) in function.inputs.iter().enumerate() {
-            let jq_value = jq_values
-                .as_ref()
-                .and_then(|values| values.get(index))
-                .and_then(Value::as_f64);
-            let tq_value = tq_values
-                .as_ref()
-                .and_then(|values| values.get(index))
-                .and_then(Value::as_f64);
-            let jq_text = jq_values
-                .as_ref()
-                .and_then(|values| values.get(index))
-                .map_or_else(|| "<missing>".to_owned(), json_text);
-            let tq_text = tq_values
-                .as_ref()
-                .and_then(|values| values.get(index))
-                .map_or_else(|| "<missing>".to_owned(), json_text);
-            let safe = projected((function.apply)(sample.value));
-            let jq_ulp = ulp_distance(jq_value, safe);
-            let tq_ulp = ulp_distance(tq_value, safe);
-            let tq_vs_jq = ulp_distance(tq_value, jq_value);
-            if jq_text == tq_text {
-                exact_samples += 1;
-            } else {
-                differing_samples += 1;
-            }
-            if let Some(distance) = tq_vs_jq {
-                function_max_ulp = function_max_ulp.max(distance);
-            }
-            writeln!(report, "      - label: {}", quote(sample.label))?;
-            writeln!(report, "        jq: {}", quote(&jq_text))?;
-            writeln!(report, "        tq: {}", quote(&tq_text))?;
-            writeln!(report, "        libm: {}", quote(&json_value(safe)))?;
-            write_optional_number(&mut report, "        jq_libm_ulp", jq_ulp)?;
-            write_optional_number(&mut report, "        tq_libm_ulp", tq_ulp)?;
-            write_optional_number(&mut report, "        tq_jq_ulp", tq_vs_jq)?;
-        }
-        max_ulps.push((function.name, function_max_ulp));
-    }
+    measure_functions(&mut report, &config, &home.path, &mut issues, &mut summary)?;
 
+    let Summary {
+        total_inputs,
+        exact_samples,
+        differing_samples,
+        process_runs,
+        max_ulps,
+    } = summary;
     let post_run_jq_sha256 = sha256(&config.jq)?;
-    let post_run_tq_sha256 = sha256(&config.tq)?;
+    let candidate_after = sha256(&config.tq)?;
     let runtime_after = match verify_runtime_libraries() {
         Ok(libraries) => libraries,
         Err(error) => {
@@ -905,9 +966,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             "jq executable changed during probe: before {jq_sha256}, after {post_run_jq_sha256}"
         ));
     }
-    if post_run_tq_sha256 != tq_sha256 {
+    if candidate_after != tq_sha256 {
         issues.push(format!(
-            "tq executable changed during probe: before {tq_sha256}, after {post_run_tq_sha256}"
+            "tq executable changed during probe: before {tq_sha256}, after {candidate_after}"
         ));
     }
     if runtime_after.len() != runtime_before.len()
@@ -932,18 +993,18 @@ fn run() -> Result<(), Box<dyn Error>> {
     writeln!(report, "  differing_samples: {differing_samples}")?;
     writeln!(report, "  post_run_sha256:")?;
     writeln!(report, "    jq: {}", quote(&post_run_jq_sha256))?;
-    writeln!(report, "    tq: {}", quote(&post_run_tq_sha256))?;
+    writeln!(report, "    tq: {}", quote(&candidate_after))?;
     writeln!(report, "  max_tq_jq_ulp:")?;
     for (name, distance) in max_ulps {
         writeln!(report, "    {name}: {distance}")?;
     }
-    if !issues.is_empty() {
+    if issues.is_empty() {
+        writeln!(report, "  issues[0]:")?;
+    } else {
         writeln!(report, "  issues[{}]:", issues.len())?;
         for issue in &issues {
             writeln!(report, "    - {}", quote(issue))?;
         }
-    } else {
-        writeln!(report, "  issues[0]:")?;
     }
     output_file.write_all(report.as_bytes())?;
     if issues.is_empty() {
@@ -985,10 +1046,6 @@ fn write_optional_number(
         value.map_or_else(|| "null".to_owned(), |value| value.to_string())
     )?;
     Ok(())
-}
-
-fn json_text(value: &Value) -> String {
-    serde_json::to_string(value).expect("JSON values from jq/tq must serialize")
 }
 
 fn main() {

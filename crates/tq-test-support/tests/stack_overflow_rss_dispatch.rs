@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Process-level checks for the Stack Overflow RSS helper modes.
 
 #![allow(missing_docs)]
@@ -28,8 +30,8 @@ fn internal_rss_control_exits_before_campaign_setup() {
         "RSS control failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, [] as [u8; 0]);
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stdout, <[u8; 0]>::default());
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -40,8 +42,8 @@ fn internal_rss_probe_exits_before_campaign_setup() {
         "RSS probe failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, [] as [u8; 0]);
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stdout, <[u8; 0]>::default());
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[cfg(unix)]

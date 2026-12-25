@@ -142,14 +142,12 @@ fn identity(manifest: &EnvironmentManifest) -> String {
         "power_settings": manifest.power_settings,
         "compiler_profile": manifest.compiler_profile,
     });
+    #[allow(
+        clippy::expect_used,
+        reason = "The machine identity contains only serializable strings and numbers with string keys."
+    )]
     let digest = Sha256::digest(serde_json::to_vec(&stable).expect("serialize machine identity"));
-    digest
-        .iter()
-        .fold(String::with_capacity(64), |mut hex, byte| {
-            use std::fmt::Write as _;
-            write!(hex, "{byte:02x}").expect("write digest to string");
-            hex
-        })
+    crate::compatibility::encode_hex(&digest)
 }
 
 #[cfg(test)]

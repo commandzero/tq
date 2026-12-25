@@ -14,12 +14,20 @@ impl Expr {
     }
 
     pub(super) fn into_ast(mut self) -> ast::Expr {
+        #[allow(
+            clippy::expect_used,
+            reason = "The AST is taken only by consuming self or during drop, so it is present here."
+        )]
         self.0
             .take()
             .expect("parser owns expression until transfer")
     }
 
     pub(super) fn ast_mut(&mut self) -> &mut ast::Expr {
+        #[allow(
+            clippy::expect_used,
+            reason = "The AST is taken only by consuming self or during drop, so it is present here."
+        )]
         self.0
             .as_mut()
             .expect("parser owns expression until transfer")
@@ -36,6 +44,10 @@ impl Deref for Expr {
     type Target = ast::Expr;
 
     fn deref(&self) -> &Self::Target {
+        #[allow(
+            clippy::expect_used,
+            reason = "The AST is taken only by consuming self or during drop, so it is present here."
+        )]
         self.0
             .as_ref()
             .expect("parser owns expression until transfer")

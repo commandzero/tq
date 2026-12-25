@@ -277,6 +277,10 @@ impl<R: Read> JsonInput<R> {
                     self.skip_whitespace(checkpoint)?;
                     if self.peek_byte()? == Some(b']') {
                         self.consume_byte(checkpoint)?;
+                        #[allow(
+                            clippy::expect_used,
+                            reason = "This state comes from the top frame and no frame is removed before this transition."
+                        )]
                         let frame = frames.pop().expect("array state has a frame");
                         if frame.materialize() {
                             Self::flush_pending_scalar(&mut pending_scalar, consumer)?;
@@ -311,6 +315,10 @@ impl<R: Read> JsonInput<R> {
                         }
                         Some(b']') => {
                             self.consume_byte(checkpoint)?;
+                            #[allow(
+                                clippy::expect_used,
+                                reason = "This state comes from the top frame and no frame is removed before this transition."
+                            )]
                             let frame = frames.pop().expect("array state has a frame");
                             if frame.materialize() {
                                 Self::flush_pending_scalar(&mut pending_scalar, consumer)?;
@@ -341,6 +349,10 @@ impl<R: Read> JsonInput<R> {
                     self.skip_whitespace(checkpoint)?;
                     if self.peek_byte()? == Some(b'}') {
                         self.consume_byte(checkpoint)?;
+                        #[allow(
+                            clippy::expect_used,
+                            reason = "This state comes from the top frame and no frame is removed before this transition."
+                        )]
                         let frame = frames.pop().expect("object state has a frame");
                         if frame.materialize() {
                             Self::flush_pending_scalar(&mut pending_scalar, consumer)?;
@@ -445,6 +457,10 @@ impl<R: Read> JsonInput<R> {
                         }
                         Some(b'}') => {
                             self.consume_byte(checkpoint)?;
+                            #[allow(
+                                clippy::expect_used,
+                                reason = "This state comes from the top frame and no frame is removed before this transition."
+                            )]
                             let frame = frames.pop().expect("object state has a frame");
                             if frame.materialize() {
                                 Self::flush_pending_scalar(&mut pending_scalar, consumer)?;
@@ -754,7 +770,7 @@ impl<R: Read> JsonInput<R> {
                         .unwrap_or(buffer.len().min(ASCII_FAST_CHUNK));
                     if span_len != 0 {
                         match value.append_ascii(
-                            &buffer[..span_len],
+                            buffer.split_at(span_len).0,
                             self.options.maximum_token_bytes,
                             position,
                         ) {
@@ -857,7 +873,11 @@ impl<R: Read> JsonInput<R> {
                 ),
             }
         } else {
-            let expected = utf8_width(pending[0]);
+            let expected = utf8_width(
+                *pending
+                    .first()
+                    .ok_or_else(|| self.syntax_error("missing UTF-8 lead byte"))?,
+            );
             if (0x80..=0xbf).contains(&byte) {
                 pending.push(byte);
                 if pending.len() == expected {
@@ -865,7 +885,7 @@ impl<R: Read> JsonInput<R> {
                         let character = text
                             .chars()
                             .next()
-                            .expect("a complete UTF-8 sequence has one scalar");
+                            .ok_or_else(|| self.syntax_error("missing UTF-8 scalar"))?;
                         value.append_decoded(
                             character,
                             self.options.maximum_token_bytes,
@@ -903,7 +923,11 @@ impl<R: Read> JsonInput<R> {
         final_chunk: bool,
     ) -> Result<(), JsonInputError> {
         while !pending.is_empty() {
-            let expected = utf8_width(pending[0]);
+            let expected = utf8_width(
+                *pending
+                    .first()
+                    .ok_or_else(|| self.syntax_error("missing UTF-8 lead byte"))?,
+            );
             if pending.len() < expected {
                 if final_chunk {
                     pending.clear();
@@ -915,13 +939,13 @@ impl<R: Read> JsonInput<R> {
                 }
                 return Ok(());
             }
-            let sequence = &pending[..expected];
+            let sequence = pending.split_at(expected).0;
             match std::str::from_utf8(sequence) {
                 Ok(text) => {
                     let character = text
                         .chars()
                         .next()
-                        .expect("a complete UTF-8 sequence has one scalar");
+                        .ok_or_else(|| self.syntax_error("missing UTF-8 scalar"))?;
                     value.append_decoded(
                         character,
                         self.options.maximum_token_bytes,
@@ -958,6 +982,10 @@ impl<R: Read> JsonInput<R> {
                 if !(0xdc00..=0xdfff).contains(&second) {
                     return self.syntax("invalid surrogate pair");
                 }
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "The checked high and low surrogates each contribute ten bits, giving at most U+10FFFF."
+                )]
                 let codepoint =
                     0x1_0000 + (u32::from(first - 0xd800) << 10) + u32::from(second - 0xdc00);
                 let character = char::from_u32(codepoint)
@@ -983,12 +1011,10 @@ impl<R: Read> JsonInput<R> {
         let mut value = 0u16;
         for _ in 0..4 {
             let byte = self.consume_byte(checkpoint)?;
-            let digit = match byte {
-                b'0'..=b'9' => u16::from(byte - b'0'),
-                b'a'..=b'f' => u16::from(byte - b'a' + 10),
-                b'A'..=b'F' => u16::from(byte - b'A' + 10),
-                _ => return self.syntax("invalid Unicode escape"),
-            };
+            let digit = char::from(byte)
+                .to_digit(16)
+                .and_then(|n| u16::try_from(n).ok())
+                .ok_or_else(|| self.syntax_error("invalid Unicode escape"))?;
             value = (value << 4) | digit;
         }
         Ok(value)
@@ -1023,21 +1049,28 @@ impl<R: Read> JsonInput<R> {
         const KEYWORD_MAX_BYTES: usize = 5;
         let mut prefix = [0; KEYWORD_MAX_BYTES];
         let mut prefix_len = 0;
-        while prefix_len < KEYWORD_MAX_BYTES {
+        for slot in &mut prefix {
             Self::checkpoint(checkpoint)?;
             let Some(byte) = self.peek_byte()? else { break };
             if is_token_delimiter(byte) {
                 break;
             }
-            prefix[prefix_len] = self.consume_byte(checkpoint)?;
-            prefix_len += 1;
+            *slot = self.consume_byte(checkpoint)?;
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "At most KEYWORD_MAX_BYTES slots are visited."
+            )]
+            {
+                prefix_len += 1;
+            }
         }
-        let prefix_is_keyword = match &prefix[..prefix_len] {
+        let prefix = prefix.split_at(prefix_len).0;
+        let prefix_is_keyword = match prefix {
             b"true" | b"null" | b"false" => self.peek_byte()?.is_none_or(is_token_delimiter),
             _ => false,
         };
         if prefix_is_keyword {
-            return String::from_utf8(prefix[..prefix_len].to_vec())
+            return String::from_utf8(prefix.to_vec())
                 .map_err(|_| self.syntax_error("invalid UTF-8 literal"));
         }
 
@@ -1048,7 +1081,7 @@ impl<R: Read> JsonInput<R> {
             });
         }
         let mut bytes = Vec::with_capacity(prefix_len);
-        bytes.extend_from_slice(&prefix[..prefix_len]);
+        bytes.extend_from_slice(prefix);
         loop {
             Self::checkpoint(checkpoint)?;
             let Some(byte) = self.peek_byte()? else { break };
@@ -1237,6 +1270,10 @@ impl DecodedStringSink for String {
                 position: position.saturating_add(available),
             });
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "The scanner passes only runs accepted by is_fast_ascii_string_byte."
+        )]
         self.push_str(std::str::from_utf8(bytes).expect("ASCII fast-path bytes are valid UTF-8"));
         Ok(())
     }
@@ -1499,11 +1536,8 @@ fn number_error(error: &NumberError) -> ScalarError {
 }
 
 fn normalize_finite_token(token: &str) -> Option<String> {
-    let (negative, unsigned) = match token.as_bytes().first().copied() {
-        Some(b'-') => (true, &token[1..]),
-        Some(b'+') => (false, &token[1..]),
-        _ => (false, token),
-    };
+    let negative = token.starts_with('-');
+    let unsigned = token.strip_prefix(['-', '+']).unwrap_or(token);
     if unsigned.is_empty() {
         return None;
     }
@@ -1576,12 +1610,26 @@ mod tests {
             if self.offset == self.bytes.len() {
                 return Ok(0);
             }
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "The read count is bounded by the buffer and remaining fixture bytes."
+            )]
             let count = self
                 .chunk_size
                 .min(buffer.len())
                 .min(self.bytes.len() - self.offset);
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "The count fits in the remaining fixture suffix."
+            )]
             buffer[..count].copy_from_slice(&self.bytes[self.offset..self.offset + count]);
-            self.offset += count;
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "The count fits in the remaining fixture suffix."
+            )]
+            {
+                self.offset += count;
+            }
             Ok(count)
         }
     }

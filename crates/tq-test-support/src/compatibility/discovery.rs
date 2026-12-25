@@ -198,13 +198,7 @@ fn identify_tool(
     let path = fs::canonicalize(path)?;
     let bytes = fs::read(&path)?;
     let digest = Sha256::digest(&bytes);
-    let sha256 = digest
-        .iter()
-        .fold(String::with_capacity(64), |mut hex, byte| {
-            use std::fmt::Write as _;
-            write!(hex, "{byte:02x}").expect("write digest to string");
-            hex
-        });
+    let sha256 = crate::compatibility::encode_hex(&digest);
     let outcome = run_process(&Invocation {
         executable: path.clone(),
         args: vec!["--version".to_owned()],

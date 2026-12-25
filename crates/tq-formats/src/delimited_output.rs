@@ -66,6 +66,10 @@ impl DelimitedOutput {
             .header
             .is_none()
             .then(|| values.keys().cloned().collect::<Vec<_>>());
+        #[allow(
+            clippy::expect_used,
+            reason = "new_header is created exactly when the sequence header is absent."
+        )]
         let header = self
             .header
             .as_ref()
@@ -142,7 +146,9 @@ impl<'a> PreparedField<'a> {
                 crate::delimited_profile::inferred_scalar(text).is_some(),
                 ColorRole::String,
             ),
-            Value::Array(_) | Value::Object(_) => unreachable!("complete row validated"),
+            Value::Array(_) | Value::Object(_) => {
+                return Err(OutputError::Profile("row fields must be scalar"));
+            }
         };
         Self::text(text, delimiter, quoted, limits, role)
     }

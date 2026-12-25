@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM checks for jq array combinations, transpose, and binary search.
 
 use tq_core::{ResolveOptions, Value, Vm, VmLimits, analyze, parse, resolve};
@@ -57,7 +59,7 @@ fn combinations_cover_empty_and_cardinality_forms() {
     assert_eq!(evaluate("combinations(-1)", "[1,2]")[0].to_string(), "[]");
     assert_eq!(
         evaluate("combinations", "[[1],[]]"),
-        [] as [tq_core::Value; 0]
+        <[tq_core::Value; 0]>::default()
     );
     assert_eq!(
         evaluate("combinations((1,2))", "[1,2]")

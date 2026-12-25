@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! End-to-end harness boundaries using controlled fake executables.
 
 #![cfg(unix)]
@@ -396,7 +398,7 @@ fn embedded_json_companion_independently_enforces_the_denial_contract() {
                     b"tq: runtime error: env requires environment access permitted by capability policy\n"
                 ))
             );
-            assert_eq!(observation.results, [] as [serde_json::Value; 0]);
+            assert_eq!(observation.results, <[serde_json::Value; 0]>::default());
         }
     }
 }

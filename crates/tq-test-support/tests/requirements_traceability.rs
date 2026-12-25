@@ -70,7 +70,7 @@ fn every_mvp_scenario_has_one_explicit_existing_evidence_route() {
             "manual" => evidence_source
                 .lines()
                 .any(|line| line.trim_start_matches('#').trim() == symbol),
-            _ => unreachable!("evidence kind was validated"),
+            _ => panic!("evidence kind was validated"),
         };
         assert!(
             anchored,

@@ -105,11 +105,17 @@ pub fn summarize_manual_comparison(report: &mut Value) -> Result<(), Box<dyn std
         ("o200k_base".to_owned(), (0, 0)),
         ("cl100k_base".to_owned(), (0, 0)),
     ]);
-    let mut samples = 0;
+    let mut samples = 0_usize;
     for row in rows {
-        *verdicts
-            .entry(row["verdict"].as_str().ok_or("missing verdict")?.to_owned())
-            .or_default() += 1;
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Each case adds one verdict, bounded by the allocated row count."
+        )]
+        {
+            *verdicts
+                .entry(row["verdict"].as_str().ok_or("missing verdict")?.to_owned())
+                .or_default() += 1;
+        }
         if row["toon_sequence"] != true
             && row["json_equivalent"] == true
             && row["toon_equivalent"] == true
@@ -117,11 +123,17 @@ pub fn summarize_manual_comparison(report: &mut Value) -> Result<(), Box<dyn std
             && row["toon_contract_match"] == true
             && let Some(token_rows) = row["tokens"].as_object()
         {
-            samples += 1;
+            samples = samples.checked_add(1).ok_or("sample count overflow")?;
             for (encoding, totals) in &mut tokens {
                 let counts = token_rows.get(encoding).ok_or("missing tokenizer counts")?;
-                totals.0 += counts["json"].as_u64().ok_or("missing JSON token count")?;
-                totals.1 += counts["toon"].as_u64().ok_or("missing TOON token count")?;
+                totals.0 = totals
+                    .0
+                    .checked_add(counts["json"].as_u64().ok_or("missing JSON token count")?)
+                    .ok_or("token total overflow")?;
+                totals.1 = totals
+                    .1
+                    .checked_add(counts["toon"].as_u64().ok_or("missing TOON token count")?)
+                    .ok_or("token total overflow")?;
             }
         }
     }
@@ -139,7 +151,7 @@ pub fn summarize_manual_comparison(report: &mut Value) -> Result<(), Box<dyn std
         "encoding_campaigns": {
             "compact_json": {
                 "cases": rows.iter().filter(|row| row["compact"].is_object()).count(),
-                "matches": rows.iter().filter(|row| row["compact"]["exact"] == true).count(),
+                "matches": rows.iter().filter(|row| row.pointer("/compact/exact").and_then(Value::as_bool) == Some(true)).count(),
             },
             "toon": {
                 "cases": rows.iter().filter(|row| row["toon_contract_match"].is_boolean()).count(),
@@ -148,6 +160,30 @@ pub fn summarize_manual_comparison(report: &mut Value) -> Result<(), Box<dyn std
         },
     });
     Ok(())
+}
+
+fn json_adapter_format(lines: bool, sequence: bool, explicit: bool) -> &'static str {
+    if lines {
+        "jsonl"
+    } else if sequence && !explicit {
+        "json-seq"
+    } else {
+        "json"
+    }
+}
+
+fn matches_toon_contract(
+    case: &CompatibilityCase,
+    actual: &ToolObservation,
+    toon: &ToolObservation,
+) -> bool {
+    toon.state == ObservationState::Executed
+        && toon.process_status == Some(super::super::ProcessStatus::Exited)
+        && semantic_diffs(
+            &[actual.clone(), toon.clone()],
+            case.expected.compare_stderr,
+        )
+        .is_empty()
 }
 
 fn compare_case(
@@ -168,13 +204,11 @@ fn compare_case(
     let authored_sequence_flag = sequence_flag_for_args(&case.adapters.tq.args);
     let mut json_adapter = case.adapters.tq.clone();
     if structured {
-        let format = if authored_mode.json_lines {
-            "jsonl"
-        } else if authored_sequence && !authored_sequence_flag {
-            "json-seq"
-        } else {
-            "json"
-        };
+        let format = json_adapter_format(
+            authored_mode.json_lines,
+            authored_sequence,
+            authored_sequence_flag,
+        );
         force_output_format_args(&mut json_adapter.args, format);
     }
     let actual = observe(case, &json_adapter, tq, root, timeout, structured, false)?;
@@ -212,15 +246,9 @@ fn compare_case(
         .as_ref()
         .filter(|_| successful_observation(&actual))
         .map(|value| successful_observation(value) && value.results == actual.results);
-    let toon_contract_match = toon.as_ref().map(|toon| {
-        toon.state == ObservationState::Executed
-            && toon.process_status == Some(super::super::ProcessStatus::Exited)
-            && semantic_diffs(
-                &[actual.clone(), toon.clone()],
-                case.expected.compare_stderr,
-            )
-            .is_empty()
-    });
+    let toon_contract_match = toon
+        .as_ref()
+        .map(|toon| matches_toon_contract(case, &actual, toon));
     let compact = if structured {
         Some(compare_compact(case, jq, tq, root, timeout)?)
     } else {
@@ -249,11 +277,12 @@ fn compare_case(
         "comparison_mode": if structured { "json" } else { "cli-contract" },
         "differences": differences, "jq": reference, "tq": actual, "tq_toon": toon,
     });
+    let fields = row.as_object_mut().ok_or(io::ErrorKind::InvalidData)?;
     if let Some(tokens) = tokens {
-        row["tokens"] = tokens;
+        fields.insert("tokens".into(), tokens);
     }
     if let Some(note) = presentation_note {
-        row["presentation_note"] = json!(note);
+        fields.insert("presentation_note".into(), json!(note));
     }
     Ok(row)
 }
@@ -292,6 +321,11 @@ fn presentation_note(
     ))
 }
 
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "The cursor stays within the allocated byte slice. A matched escape introducer consumes two bytes and a matched terminator consumes one."
+)]
 fn strip_sgr(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut stripped = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -398,15 +432,18 @@ fn observe_toon(
 /// Adapter arguments are the options before the query. Values consumed by
 /// other options and the `--` positional boundary remain untouched, so an
 /// option-looking value cannot be rewritten accidentally.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The cursor is bounded by the argument slice and option arity adds at most three positions."
+)]
 pub(super) fn force_output_format_args(args: &mut Vec<String>, format: &str) {
     let expanded_args = expand_short_comparison_options(args);
     let mut normalized = Vec::with_capacity(expanded_args.len() + 2);
     let mut found = false;
     let mut index = 0;
-    while index < expanded_args.len() {
-        let argument = &expanded_args[index];
+    while let Some(argument) = expanded_args.get(index) {
         if argument == "--" || !argument.starts_with('-') {
-            normalized.extend(expanded_args[index..].iter().cloned());
+            normalized.extend(expanded_args.split_at(index).1.iter().cloned());
             break;
         }
         if matches!(argument.as_str(), "-c" | "--compact-output") {
@@ -422,7 +459,10 @@ pub(super) fn force_output_format_args(args: &mut Vec<String>, format: &str) {
             normalized.push(format.to_owned());
             found = true;
             index += 1;
-            if index < expanded_args.len() && !expanded_args[index].starts_with('-') {
+            if expanded_args
+                .get(index)
+                .is_some_and(|arg| !arg.starts_with('-'))
+            {
                 index += 1;
             }
             continue;
@@ -443,7 +483,15 @@ pub(super) fn force_output_format_args(args: &mut Vec<String>, format: &str) {
         index += 1;
         let arity = option_value_arity(argument);
         let end = (index + arity).min(expanded_args.len());
-        normalized.extend(expanded_args[index..end].iter().cloned());
+        normalized.extend(
+            expanded_args
+                .split_at(end)
+                .0
+                .split_at(index)
+                .1
+                .iter()
+                .cloned(),
+        );
         index = end;
     }
     if !found {
@@ -455,13 +503,16 @@ pub(super) fn force_output_format_args(args: &mut Vec<String>, format: &str) {
 /// Expands the short-option clusters that can contain output or compact
 /// controls, matching the CLI's value-option boundary. Unknown clusters stay
 /// intact and are left for the target tool to validate.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The cursor is bounded by the argument slice and option arity adds at most three positions."
+)]
 pub(super) fn expand_short_comparison_options(args: &[String]) -> Vec<String> {
     let mut expanded = Vec::with_capacity(args.len());
     let mut index = 0;
-    while index < args.len() {
-        let argument = &args[index];
+    while let Some(argument) = args.get(index) {
         if argument == "--" || !argument.starts_with('-') {
-            expanded.extend(args[index..].iter().cloned());
+            expanded.extend(args.split_at(index).1.iter().cloned());
             break;
         }
         if let Some(cluster) = expand_short_comparison_option(argument) {
@@ -476,7 +527,7 @@ pub(super) fn expand_short_comparison_options(args: &[String]) -> Vec<String> {
             expanded.push(argument.clone());
             let value_count = option_value_arity(argument);
             let end = (index + 1 + value_count).min(args.len());
-            expanded.extend(args[index + 1..end].iter().cloned());
+            expanded.extend(args.split_at(end).0.split_at(index + 1).1.iter().cloned());
             index = end;
             continue;
         }
@@ -485,11 +536,15 @@ pub(super) fn expand_short_comparison_options(args: &[String]) -> Vec<String> {
     expanded
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "char_indices returns a character whose complete width fits within this option string."
+)]
 fn expand_short_comparison_option(argument: &str) -> Option<Vec<String>> {
     if argument.len() <= 2 || argument.starts_with("--") {
         return None;
     }
-    let body = &argument[1..];
+    let body = argument.split_at(1).1;
     let mut expanded = Vec::new();
     for (offset, short) in body.char_indices() {
         if matches!(short, 'i' | 'o' | 'f' | 'L') {
@@ -497,9 +552,10 @@ fn expand_short_comparison_option(argument: &str) -> Option<Vec<String>> {
             let value_start = offset + short.len_utf8();
             if value_start < body.len() {
                 expanded.push(
-                    body[value_start..]
+                    body.split_at(value_start)
+                        .1
                         .strip_prefix('=')
-                        .unwrap_or(&body[value_start..])
+                        .unwrap_or(body.split_at(value_start).1)
                         .to_owned(),
                 );
             }
@@ -517,11 +573,15 @@ fn expand_short_comparison_option(argument: &str) -> Option<Vec<String>> {
     Some(expanded)
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "char_indices returns a character whose complete width fits within this option string."
+)]
 fn short_comparison_option_requires_value(argument: &str) -> bool {
     if argument.len() <= 2 || argument.starts_with("--") {
         return false;
     }
-    let body = &argument[1..];
+    let body = argument.split_at(1).1;
     body.char_indices()
         .find_map(|(offset, short)| {
             matches!(short, 'i' | 'o' | 'f' | 'L').then(|| offset + short.len_utf8() == body.len())
@@ -736,12 +796,20 @@ impl Tokenizers {
         let tokenizer = match encoding {
             "o200k_base" => &self.o200k_base,
             "cl100k_base" => &self.cl100k_base,
+            #[allow(
+                clippy::unreachable,
+                reason = "The two tokenizer names are fixed by the private token_sizes loop."
+            )]
             _ => unreachable!("unknown tokenizer encoding: {encoding}"),
         };
-        tokenizer.encode_ordinary(text).len() as u64
+        crate::byte_count(tokenizer.encode_ordinary(text).len())
     }
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The difference of two u64 token counts fits in i128."
+)]
 fn token_sizes(
     jq: &ToolObservation,
     json_output: &ToolObservation,
@@ -789,11 +857,15 @@ fn output_text(hex: &str) -> Option<String> {
 fn decode_hex(hex: &str) -> Option<Vec<u8>> {
     (0..hex.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .map(|i| u8::from_str_radix(hex.get(i..i.checked_add(2)?)?, 16).ok())
         .collect()
 }
 
 fn size_value(json: u64, toon: u64) -> Value {
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The difference of two u64 counts lies strictly within i128."
+    )]
     let diff = i128::from(toon) - i128::from(json);
     json!({
         "json": json,
@@ -806,6 +878,10 @@ fn size_value(json: u64, toon: u64) -> Value {
 #[allow(
     clippy::cast_precision_loss,
     reason = "this is a presentation-only percentage; exact counts remain u64"
+)]
+#[allow(
+    clippy::as_conversions,
+    reason = "Percentages are reported as binary64 ratios. Exact integer token counts remain available separately."
 )]
 fn diff_percent(json: Option<u64>, toon: Option<u64>) -> Option<f64> {
     // Report the signed change from JSON to TOON: savings are negative and
@@ -1013,7 +1089,7 @@ mod tests {
             ("o200k_base", &tokenizers.o200k_base),
             ("cl100k_base", &tokenizers.cl100k_base),
         ] {
-            let expected = tokenizer.encode_ordinary(text).len() as u64;
+            let expected = crate::byte_count(tokenizer.encode_ordinary(text).len());
             assert_eq!(
                 tokenizers.count(encoding, text),
                 expected,

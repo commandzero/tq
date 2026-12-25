@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Data-driven compatibility catalog schema and coverage tests.
 
 use std::{collections::BTreeSet, fs, path::Path};

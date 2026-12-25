@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Automatic JSON root staging and input-boundary resource contracts.
 
 use std::{ffi::OsString, fmt::Write as FmtWrite, fs, io::Cursor};
@@ -191,7 +193,7 @@ fn automatic_object_index_has_a_bounded_capacity_budget() {
         large_input.as_bytes(),
     );
     assert_eq!(large.status, Err(ExitStatus::Resource));
-    assert_eq!(large.stdout, [] as [u8; 0]);
+    assert_eq!(large.stdout, <[u8; 0]>::default());
 }
 
 #[test]
@@ -218,7 +220,7 @@ fn json_lines_rejects_adjacent_roots_on_one_physical_line() {
 "#,
     );
     assert_eq!(invalid.status, Err(ExitStatus::Input));
-    assert_eq!(invalid.stdout, [] as [u8; 0]);
+    assert_eq!(invalid.stdout, <[u8; 0]>::default());
 
     let valid = execute(
         [

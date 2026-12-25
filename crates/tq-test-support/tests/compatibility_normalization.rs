@@ -22,7 +22,7 @@ fn outcome(stdout: &[u8]) -> ProcessOutcome {
 fn jq_distinguishes_zero_results_one_null_and_multiple_ordered_results() {
     assert_eq!(
         normalize_jq(&outcome(b"")).unwrap().results,
-        [] as [serde_json::Value; 0]
+        <[serde_json::Value; 0]>::default()
     );
     assert_eq!(
         normalize_jq(&outcome(b"null\n")).unwrap().results,
@@ -95,7 +95,7 @@ fn yq_preserves_document_sequence_and_records_yaml_boundary() {
 fn yq_distinguishes_empty_output_and_compact_json_text_sequences() {
     assert_eq!(
         normalize_yq(&outcome(b"")).unwrap().results,
-        [] as [serde_json::Value; 0]
+        <[serde_json::Value; 0]>::default()
     );
     assert_eq!(
         normalize_yq(&outcome(b"1\nnull\n{\"z\":2}\n"))
@@ -109,7 +109,7 @@ fn yq_distinguishes_empty_output_and_compact_json_text_sequences() {
 fn toon_text_sequence_preserves_zero_one_and_multiline_results() {
     assert_eq!(
         normalize_toon_sequence(&outcome(b"")).unwrap().results,
-        [] as [serde_json::Value; 0]
+        <[serde_json::Value; 0]>::default()
     );
     let normalized =
         normalize_toon_sequence(&outcome(b"\x1ename: Alice\nage: 30\n\x1eitems[2]: 1,2\n"))
