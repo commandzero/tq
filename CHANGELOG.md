@@ -10,6 +10,7 @@ Historical release entries retain their original ordering.
 ### Fixed
 
 - Prevented automatic input detection from panicking on a Unicode key followed by an array or a lone `]` (#107).
+- Accept unquoted jq keywords as keys in object constructors and destructuring patterns (#105).
 
 ## [0.5.1] - 2026-11-05
 

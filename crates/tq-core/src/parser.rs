@@ -238,71 +238,83 @@ impl Parser<'_> {
             ));
         }
         let token = self.advance().clone();
+        let child_depth = depth.saturating_add(1);
         match token.kind {
             TokenKind::Variable(name) => Ok(BindingPattern::Variable(name)),
-            TokenKind::LeftBracket => {
-                let mut patterns = Vec::new();
-                while !matches!(self.current().kind, TokenKind::RightBracket) {
-                    #[allow(
-                        clippy::arithmetic_side_effects,
-                        reason = "Pattern recursion is guarded by the parser depth limit."
-                    )]
-                    patterns.push(self.binding_pattern_at_depth(depth + 1)?);
-                    if self.take(|kind| matches!(kind, TokenKind::Comma)).is_none() {
-                        break;
-                    }
-                }
-                self.expect(
-                    |kind| matches!(kind, TokenKind::RightBracket),
-                    "']' after array binding pattern",
-                )?;
-                Ok(BindingPattern::Array(patterns))
-            }
-            TokenKind::LeftBrace => {
-                let mut entries = Vec::new();
-                while !matches!(self.current().kind, TokenKind::RightBrace) {
-                    let key = self.advance().clone();
-                    let (key, pattern) = match key.kind {
-                        TokenKind::Variable(name) => {
-                            let pattern = BindingPattern::Variable(Arc::clone(&name));
-                            (name, pattern)
-                        }
-                        TokenKind::Identifier(name) | TokenKind::String(name) => {
-                            self.expect(
-                                |kind| matches!(kind, TokenKind::Colon),
-                                "':' after object binding key",
-                            )?;
-                            #[allow(
-                                clippy::arithmetic_side_effects,
-                                reason = "Pattern recursion is guarded by the parser depth limit."
-                            )]
-                            (name, self.binding_pattern_at_depth(depth + 1)?)
-                        }
-                        _ => {
-                            return Err(self.error_at(
-                                "TQ-PARSE-BIND-OBJECT-001",
-                                "expected object binding key",
-                                key.span,
-                            ));
-                        }
-                    };
-                    entries.push(BindingPatternEntry { key, pattern });
-                    if self.take(|kind| matches!(kind, TokenKind::Comma)).is_none() {
-                        break;
-                    }
-                }
-                self.expect(
-                    |kind| matches!(kind, TokenKind::RightBrace),
-                    "'}' after object binding pattern",
-                )?;
-                Ok(BindingPattern::Object(entries))
-            }
+            TokenKind::LeftBracket => self.array_pattern(child_depth),
+            TokenKind::LeftBrace => self.object_pattern(child_depth),
             _ => Err(self.error_at(
                 "TQ-PARSE-BIND-001",
                 "expected variable, array, or object binding pattern",
                 token.span,
             )),
         }
+    }
+
+    fn array_pattern(&mut self, depth: usize) -> Result<BindingPattern, Box<Diagnostic>> {
+        let mut patterns = Vec::new();
+        while !matches!(self.current().kind, TokenKind::RightBracket) {
+            patterns.push(self.binding_pattern_at_depth(depth)?);
+            if self.take(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RightBracket, "']' after array binding pattern")?;
+        Ok(BindingPattern::Array(patterns))
+    }
+
+    fn object_pattern(&mut self, depth: usize) -> Result<BindingPattern, Box<Diagnostic>> {
+        let mut entries = Vec::new();
+        while !matches!(self.current().kind, TokenKind::RightBrace) {
+            entries.push(self.binding_entry(depth)?);
+            if self.take(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RightBrace, "'}' after object binding pattern")?;
+        Ok(BindingPattern::Object(entries))
+    }
+
+    fn binding_entry(&mut self, depth: usize) -> Result<BindingPatternEntry, Box<Diagnostic>> {
+        let token = self.advance_object_key();
+        let (key, pattern) = match token.kind {
+            TokenKind::Variable(name) => (Arc::clone(&name), BindingPattern::Variable(name)),
+            TokenKind::Identifier(name) | TokenKind::String(name) => {
+                self.expect(&TokenKind::Colon, "':' after object binding key")?;
+                (name, self.binding_pattern_at_depth(depth)?)
+            }
+            _ => {
+                return Err(self.error_at(
+                    "TQ-PARSE-BIND-OBJECT-001",
+                    "expected object binding key",
+                    token.span,
+                ));
+            }
+        };
+        Ok(BindingPatternEntry { key, pattern })
+    }
+
+    fn advance_object_key(&mut self) -> Token {
+        let mut token = self.advance().clone();
+        if let Some(name) = self.keyword_text(&token) {
+            token.kind = TokenKind::Identifier(name.into());
+        }
+        token
+    }
+
+    fn keyword_text(&self, token: &Token) -> Option<&str> {
+        // Only identifiers, string fragments and keywords can start with a letter.
+        // Use the original spelling without mirroring the lexer's keyword list.
+        if matches!(
+            token.kind,
+            TokenKind::Identifier(_) | TokenKind::StringFragment(_)
+        ) {
+            return None;
+        }
+        let start = usize::try_from(token.span.start).ok()?;
+        let end = usize::try_from(token.span.end).ok()?;
+        let word = self.source.text().get(start..end)?;
+        word.bytes().next()?.is_ascii_alphabetic().then_some(word)
     }
 
     fn break_expression(&mut self, open: Span) -> Result<Expr, Box<Diagnostic>> {
@@ -356,20 +368,12 @@ impl Parser<'_> {
         &self.tokens[current]
     }
 
-    fn take(&mut self, predicate: impl FnOnce(&TokenKind) -> bool) -> Option<Token> {
-        predicate(&self.current().kind).then(|| self.advance().clone())
+    fn take(&mut self, kind: &TokenKind) -> Option<Span> {
+        (&self.current().kind == kind).then(|| self.advance().span)
     }
 
-    fn expect(
-        &mut self,
-        predicate: impl FnOnce(&TokenKind) -> bool,
-        expected: &str,
-    ) -> Result<Token, Box<Diagnostic>> {
-        if predicate(&self.current().kind) {
-            Ok(self.advance().clone())
-        } else {
-            Err(self.unexpected(expected))
-        }
+    fn expect(&mut self, kind: &TokenKind, expected: &str) -> Result<Span, Box<Diagnostic>> {
+        self.take(kind).ok_or_else(|| self.unexpected(expected))
     }
 
     fn unexpected(&self, expected: &str) -> Box<Diagnostic> {
@@ -452,302 +456,4 @@ const fn filter_terminator(kind: &TokenKind) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{parse, parse_bytes, parse_with_startup};
-    use crate::{ResolveOptions, SourceId, analyze, resolve};
-
-    #[test]
-    fn startup_and_query_sources_survive_query_phase_transitions() {
-        let parsed = parse_with_startup("query.jq", b".\n", "startup.jq", b"def startup: .;\n")
-            .expect("startup and query parse");
-        assert_eq!(parsed.source().id(), SourceId::new(0));
-        assert_eq!(parsed.source().text(), ".\n");
-        assert_eq!(
-            parsed
-                .source_by_id(SourceId::new(1))
-                .expect("startup source")
-                .text(),
-            "def startup: .;\n"
-        );
-
-        let resolved = resolve(parsed, &ResolveOptions::default()).expect("resolve startup");
-        assert_eq!(resolved.source().name(), "query.jq");
-        assert_eq!(
-            resolved
-                .source_by_id(SourceId::new(1))
-                .expect("startup source after resolve")
-                .name(),
-            "startup.jq"
-        );
-        let analyzed = analyze(resolved);
-        assert_eq!(
-            analyzed
-                .source_by_id(SourceId::new(1))
-                .expect("startup source after analysis")
-                .text(),
-            "def startup: .;\n"
-        );
-    }
-
-    #[test]
-    fn startup_resolution_diagnostics_keep_their_startup_source_id() {
-        let parsed = parse_with_startup("query.jq", b".", "startup.jq", b"def broken: $missing;\n")
-            .expect("startup parse");
-        let retained = parsed.clone();
-        let error =
-            resolve(parsed, &ResolveOptions::default()).expect_err("unknown startup variable");
-        let label = error.labels.first().expect("diagnostic source label");
-        assert_eq!(label.span.source, SourceId::new(1));
-        let source = retained
-            .source_by_id(label.span.source)
-            .expect("startup diagnostic source");
-        assert_eq!(source.name(), "startup.jq");
-        assert!(source.render_context(label.span, 80).contains("$missing"));
-    }
-
-    #[test]
-    fn precedence_and_associativity_are_stable() {
-        assert_eq!(
-            parse(".a, .b | .c // 1 + 2 * 3").unwrap().hir(),
-            "pipe(comma(access(., field:a), access(., field:b)), alternative(access(., field:c), add(1, multiply(2, 3))))"
-        );
-        assert_eq!(
-            parse(".a = .b = 1").unwrap().hir(),
-            "set(access(., field:a), set(access(., field:b), 1))"
-        );
-    }
-
-    #[test]
-    fn comma_generator_is_one_function_argument() {
-        assert_eq!(
-            parse("sort_by(.a,.b)").unwrap().hir(),
-            "call(sort_by, comma(access(., field:a), access(., field:b)))"
-        );
-        assert_eq!(
-            parse("sort_by((.a,.b))").unwrap().hir(),
-            "call(sort_by, comma(access(., field:a), access(., field:b)))"
-        );
-        assert_eq!(
-            parse("def pair(f; g): [f, g]; pair(1,2; 3,4)")
-                .unwrap()
-                .hir(),
-            "def(pair; f; g => array(comma(call(f), call(g))); call(pair, comma(1, 2), comma(3, 4)))"
-        );
-        assert_eq!(
-            parse("sort_by(.a,.b; )").unwrap_err().code,
-            "TQ-PARSE-EXPRESSION-001"
-        );
-    }
-
-    #[test]
-    fn parses_navigation_construction_control_variables_and_updates() {
-        let cases = [
-            ".[1:3]",
-            ".[\"name\"]?",
-            "[.items[] | .name]",
-            "{id, title: .properties.title, (.key): .value}",
-            "if .a then 1 elif .b then 2 else 3 end",
-            ".[] as $item | $item.name",
-            "try error(\"bad\") catch .",
-            "(.a, .b) |= . + 10",
-        ];
-        for query in cases {
-            parse(query).unwrap_or_else(|error| panic!("{query}: {error}"));
-        }
-    }
-
-    #[test]
-    fn deferred_and_invalid_inputs_have_stable_classes() {
-        assert_eq!(
-            parse_bytes("query", &[0xff]).unwrap_err().code,
-            "TQ-LEX-UTF8-001"
-        );
-    }
-
-    #[test]
-    fn parses_lexical_labels_and_breaks_with_stable_spans() {
-        let query = parse("label $outer | 1, break $outer, 2").unwrap();
-        assert_eq!(
-            query.hir(),
-            "label($outer; comma(comma(1, break($outer)), 2))"
-        );
-        assert_eq!(query.source().text().len(), 33);
-
-        for malformed in ["label", "label x | .", "label $x .", "break", "break x"] {
-            assert!(parse(malformed).is_err(), "{malformed}");
-        }
-    }
-
-    #[test]
-    fn parses_recursive_descent_and_source_spanned_nested_interpolation() {
-        assert_eq!(parse("..").unwrap().hir(), "recursive-descent");
-        assert_eq!(
-            parse("\"x=\\(1,2); y=\\(\"z=\\(.)\")\"").unwrap().hir(),
-            "interpolate(\"x=\", comma(1, 2), \"; y=\", interpolate(\"z=\", ., \"\"), \"\")"
-        );
-        assert_eq!(parse("..[0]").unwrap().source().text(), "..[0]");
-    }
-
-    #[test]
-    fn lowers_standalone_and_template_formats_to_calls() {
-        assert_eq!(parse("@base64").unwrap().hir(), "call(@base64)");
-        assert_eq!(
-            parse(r#"@uri "https://x.test?q=\(.q)""#).unwrap().hir(),
-            "interpolate(\"https://x.test?q=\", pipe(access(., field:q), call(@uri)), \"\")"
-        );
-        assert_eq!(
-            parse(r#"@uri "literal ?&""#).unwrap().hir(),
-            r#""literal ?&""#
-        );
-        assert!(parse(r#"@uri "\(empty)""#).is_ok());
-        assert!(parse(r#"@uri "\(1,2)""#).is_ok());
-        assert_eq!(
-            parse(r#"@unknown "literal""#).unwrap_err().code,
-            "TQ-RESOLVE-FORMAT-001"
-        );
-    }
-
-    #[test]
-    fn malformed_interpolation_has_stable_source_diagnostics() {
-        assert_eq!(
-            parse("\"x=\\()\"").unwrap_err().code,
-            "TQ-PARSE-INTERPOLATION-001"
-        );
-        assert_eq!(parse("\"x=\\(1\"").unwrap_err().code, "TQ-LEX-STRING-001");
-    }
-
-    #[test]
-    fn parses_source_spanned_reduce_and_foreach_forms() {
-        let reduce = parse("reduce (1,2) as $x (0; . + $x)").unwrap();
-        assert_eq!(
-            reduce.hir(),
-            "reduce(comma(1, 2) as $x; init: 0; update: add(., $x))"
-        );
-        assert_eq!(reduce.source().text().len(), 30);
-
-        let foreach = parse("foreach .[] as $x (0; . + $x; .)").unwrap();
-        assert_eq!(
-            foreach.hir(),
-            "foreach(access(., iterate) as $x; init: 0; update: add(., $x); extract: .)"
-        );
-        assert_eq!(
-            parse("foreach .[] as $x (0; . + $x)").unwrap().hir(),
-            "foreach(access(., iterate) as $x; init: 0; update: add(., $x))"
-        );
-    }
-
-    #[test]
-    fn parses_source_spanned_definitions_and_module_directives() {
-        let query = parse(
-            "def twice(f): f | f; include \"shared\"; import \"math\" as m {search:\"lib\"}; twice(m::inc)",
-        )
-        .unwrap();
-        let hir = query.hir();
-        assert!(hir.starts_with("def(twice; f =>"));
-        assert!(hir.contains("include(\"shared\""));
-        assert!(hir.contains("import(\"math\" as m"));
-        assert!(hir.ends_with("call(twice, call(m::inc)))))"));
-
-        let module = parse("module {homepage:\"https://example.invalid\"}; def id: .;").unwrap();
-        assert!(module.hir().starts_with("module(object(homepage:"));
-    }
-
-    #[test]
-    fn malformed_fold_fuzz_regressions_return_diagnostics_without_panicking() {
-        for query in [
-            "reduce",
-            "reduce .",
-            "reduce . as",
-            "reduce . as $x",
-            "reduce . as $x (",
-            "reduce . as $x (0)",
-            "reduce . as $x (0;)",
-            "foreach . as $x (0; .;)",
-            "foreach . as $x (0; .; .",
-        ] {
-            assert!(parse(query).is_err(), "{query}");
-        }
-    }
-
-    #[test]
-    fn parses_the_complete_mvp_compatibility_query_surface() {
-        let queries = [
-            ".",
-            ".a",
-            ".[\"name\"]",
-            ".[0]",
-            ".[9007199254740991]",
-            ".[9007199254740992]",
-            ".[{}]",
-            ".[1:3]",
-            ".[ ]",
-            ".foo?",
-            ".a, .b",
-            ".[] | (., . + 10)",
-            ".[] as $item | $item.name",
-            "[.[] | . * 2]",
-            "{name, age}",
-            "{(.key): .value}",
-            "{a: 1, a: 2}",
-            "if . then \"yes\" else \"no\" end",
-            ".nickname // .name // \"unknown\"",
-            "false and error(\"must not run\")",
-            "true or error(\"must not run\")",
-            "[0,\"\",[],{}] | map(if . then \"yes\" else \"no\" end)",
-            "[null,false,0] | map(not)",
-            "[(6*7)+1,10-3,8/2,10%3]",
-            "[1+2,\"a\"+\"b\",[1]+[2],{\"a\":1}+{\"b\":2,\"a\":3}]",
-            "1 / 0",
-            "$name",
-            "1 as $x | (2 as $x | $x), $x",
-            "empty",
-            "error(\"boom\")",
-            "try error(\"boom\") catch .",
-            "1, error(\"later\")",
-            ".a = 2",
-            ".a |= . + 2",
-            ".a += 3",
-            ".a -= 3",
-            ".a *= 3",
-            ".a /= 2",
-            ".a //= 7",
-            "(.a, .b) |= . + 10",
-            "type",
-            "length",
-            "utf8bytelength",
-            "keys",
-            "keys_unsorted",
-            "has(\"a\")",
-            "in({\"a\":1})",
-            "select(. % 2 == 0)",
-            "map(. * 2)",
-            "map_values(. + 1)",
-            "values",
-            "scalars",
-            "arrays",
-            "objects",
-            "iterables",
-            "booleans",
-            "numbers",
-            "strings",
-            "nulls",
-            "tostring",
-            "tonumber",
-            "add",
-            "min",
-            "max",
-            "sort",
-            "sort_by(.n)",
-            "unique",
-            "unique_by(.n)",
-            "reverse",
-            "flatten",
-            "range(0;5;2)",
-            ".. | scalars",
-            "\"name=\\(.name)\"",
-        ];
-        for query in queries {
-            parse(query).unwrap_or_else(|error| panic!("{query}: {error}"));
-        }
-    }
-}
+mod tests;
