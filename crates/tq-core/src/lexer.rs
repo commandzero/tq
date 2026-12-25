@@ -1,6 +1,6 @@
 //! UTF-8 jq-token lexer with stable spans and deferred-family recognition.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use crate::{Diagnostic, DiagnosticClass, SourceFile, Span};
 
@@ -249,8 +249,7 @@ impl Lexer<'_> {
             return Err(self.error_at(
                 "TQ-LEX-TOKEN-001",
                 "expected '=' after '!'",
-                start,
-                self.index,
+                start..self.index,
             ));
         }
         self.push(start, combined);
@@ -267,71 +266,64 @@ impl Lexer<'_> {
         let start = self.index;
         self.advance(1);
         let opening_end = self.index;
-        let mut fragment_start = opening_end;
-        let mut interpolated = false;
+        self.scan_string_fragment(start)?;
+        if self.take(b'"') {
+            let token = self.token_text(start, self.index);
+            let decoded: String = serde_json::from_str(token).map_err(|_| {
+                self.error_at(
+                    "TQ-LEX-STRING-001",
+                    "invalid string escape",
+                    start..self.index,
+                )
+            })?;
+            self.push(start, TokenKind::String(decoded.into()));
+            return Ok(());
+        }
+
+        self.push_span(start, opening_end, TokenKind::StringStart);
+        self.push_fragment(opening_end, self.index)?;
+        loop {
+            self.interpolation()?;
+            let fragment_start = self.index;
+            self.scan_string_fragment(start)?;
+            self.push_fragment(fragment_start, self.index)?;
+            if self.bytes.get(self.index) == Some(&b'"') {
+                self.single(TokenKind::StringEnd);
+                return Ok(());
+            }
+        }
+    }
+
+    // Stop before the closing quote or an unescaped interpolation marker.
+    fn scan_string_fragment(&mut self, start: usize) -> Result<(), Box<Diagnostic>> {
         while let Some(&byte) = self.bytes.get(self.index) {
-            if byte == b'\\'
-                && self
-                    .bytes
-                    .get(self.index..)
-                    .is_some_and(|tail| tail.starts_with(b"\\("))
-            {
-                if !interpolated {
-                    self.push_span(start, opening_end, TokenKind::StringStart);
-                    interpolated = true;
-                }
-                self.push_fragment(fragment_start, self.index)?;
-                let interpolation_start = self.index;
-                self.advance(2);
-                self.push_span(
-                    interpolation_start,
-                    self.index,
-                    TokenKind::InterpolationStart,
-                );
-                self.interpolation(interpolation_start)?;
-                fragment_start = self.index;
-            } else if byte == b'\\' {
-                self.index = self.index.saturating_add(2).min(self.bytes.len());
-            } else if byte == b'"' {
-                if interpolated {
-                    self.push_fragment(fragment_start, self.index)?;
-                    let close = self.index;
-                    self.advance(1);
-                    self.push_span(close, self.index, TokenKind::StringEnd);
+            match byte {
+                b'"' => return Ok(()),
+                b'\\' if self.bytes.get(self.index.saturating_add(1)) == Some(&b'(') => {
                     return Ok(());
                 }
-                self.advance(1);
-                let token = self.token_text(start, self.index);
-                let decoded: String = serde_json::from_str(token).map_err(|_| {
-                    self.error_at(
+                b'\\' => self.index = self.index.saturating_add(2).min(self.bytes.len()),
+                0..=0x1f => {
+                    return Err(self.error_at(
                         "TQ-LEX-STRING-001",
-                        "invalid string escape",
-                        start,
-                        self.index,
-                    )
-                })?;
-                self.push(start, TokenKind::String(decoded.into()));
-                return Ok(());
-            } else if byte < 0x20 {
-                return Err(self.error_at(
-                    "TQ-LEX-STRING-001",
-                    "unescaped control byte in string",
-                    start,
-                    self.index,
-                ));
-            } else {
-                self.advance(1);
+                        "unescaped control byte in string",
+                        start..self.index,
+                    ));
+                }
+                _ => self.advance(1),
             }
         }
         Err(self.error_at(
             "TQ-LEX-STRING-001",
             "unterminated string",
-            start,
-            self.index,
+            start..self.index,
         ))
     }
 
-    fn interpolation(&mut self, start: usize) -> Result<(), Box<Diagnostic>> {
+    fn interpolation(&mut self) -> Result<(), Box<Diagnostic>> {
+        let start = self.index;
+        self.advance(2);
+        self.push(start, TokenKind::InterpolationStart);
         let mut depth = 1_usize;
         while let Some(&byte) = self.bytes.get(self.index) {
             match byte {
@@ -361,15 +353,14 @@ impl Lexer<'_> {
         Err(self.error_at(
             "TQ-LEX-INTERPOLATION-001",
             "unterminated string interpolation",
-            start,
-            self.index,
+            start..self.index,
         ))
     }
 
     fn push_fragment(&mut self, start: usize, end: usize) -> Result<(), Box<Diagnostic>> {
         let encoded = format!("\"{}\"", self.token_text(start, end));
         let decoded: String = serde_json::from_str(&encoded)
-            .map_err(|_| self.error_at("TQ-LEX-STRING-001", "invalid string escape", start, end))?;
+            .map_err(|_| self.error_at("TQ-LEX-STRING-001", "invalid string escape", start..end))?;
         self.push_span(start, end, TokenKind::StringFragment(decoded.into()));
         Ok(())
     }
@@ -386,8 +377,7 @@ impl Lexer<'_> {
             return Err(self.error_at(
                 "TQ-LEX-VARIABLE-001",
                 "expected variable name after '$'",
-                start,
-                self.index,
+                start..self.index,
             ));
         }
         self.advance(1);
@@ -415,8 +405,7 @@ impl Lexer<'_> {
             return Err(self.error_at(
                 "TQ-LEX-FORMAT-001",
                 "expected format name after '@'",
-                start,
-                self.index,
+                start..self.index,
             ));
         }
         while self
@@ -433,48 +422,40 @@ impl Lexer<'_> {
 
     fn number(&mut self) -> Result<(), Box<Diagnostic>> {
         let start = self.index;
-        if self.bytes.get(self.index) == Some(&b'0') {
-            self.advance(1);
-        } else {
-            while self.bytes.get(self.index).is_some_and(u8::is_ascii_digit) {
-                self.advance(1);
-            }
+        if !self.take(b'0') {
+            self.take_digits();
         }
-        if self.take(b'.') {
-            let fraction = self.index;
-            while self.bytes.get(self.index).is_some_and(u8::is_ascii_digit) {
-                self.advance(1);
-            }
-            if fraction == self.index {
-                return Err(self.error_at(
-                    "TQ-LEX-NUMBER-001",
-                    "expected digits after decimal point",
-                    start,
-                    self.index,
-                ));
-            }
+        if self.take(b'.') && !self.take_digits() {
+            return Err(self.error_at(
+                "TQ-LEX-NUMBER-001",
+                "expected digits after decimal point",
+                start..self.index,
+            ));
         }
         if matches!(self.bytes.get(self.index), Some(b'e' | b'E')) {
             self.advance(1);
             if matches!(self.bytes.get(self.index), Some(b'+' | b'-')) {
                 self.advance(1);
             }
-            let exponent = self.index;
-            while self.bytes.get(self.index).is_some_and(u8::is_ascii_digit) {
-                self.advance(1);
-            }
-            if exponent == self.index {
+            if !self.take_digits() {
                 return Err(self.error_at(
                     "TQ-LEX-NUMBER-001",
                     "expected exponent digits",
-                    start,
-                    self.index,
+                    start..self.index,
                 ));
             }
         }
         let value: Arc<str> = self.token_text(start, self.index).into();
         self.push(start, TokenKind::Number(value));
         Ok(())
+    }
+
+    fn take_digits(&mut self) -> bool {
+        let start = self.index;
+        while self.bytes.get(self.index).is_some_and(u8::is_ascii_digit) {
+            self.advance(1);
+        }
+        self.index != start
     }
 
     fn identifier(&mut self) -> Result<(), Box<Diagnostic>> {
@@ -489,7 +470,12 @@ impl Lexer<'_> {
         }
         self.qualified_tail(start)?;
         let text = self.token_text(start, self.index);
+        // Only an adjacent single dot starts a field name: `.and` versus `. and false`.
+        let is_field = self.tokens.last().is_some_and(|token| {
+            token.kind == TokenKind::Dot && token.span.end == crate::offset_u64(start)
+        });
         let kind = match text {
+            _ if is_field => TokenKind::Identifier(text.into()),
             "if" => TokenKind::If,
             "then" => TokenKind::Then,
             "elif" => TokenKind::Elif,
@@ -529,8 +515,7 @@ impl Lexer<'_> {
                 return Err(self.error_at(
                     "TQ-LEX-QUALIFIED-001",
                     "expected identifier after '::'",
-                    start,
-                    self.index,
+                    start..self.index,
                 ));
             }
             self.advance(1);
@@ -570,15 +555,15 @@ impl Lexer<'_> {
     }
 
     fn error(&self, code: &str, message: &str) -> Box<Diagnostic> {
-        self.error_at(code, message, self.index, self.index.saturating_add(1))
+        self.error_at(code, message, self.index..self.index.saturating_add(1))
     }
 
-    fn error_at(&self, code: &str, message: &str, start: usize, end: usize) -> Box<Diagnostic> {
+    fn error_at(&self, code: &str, message: &str, range: Range<usize>) -> Box<Diagnostic> {
         Box::new(Diagnostic::new(code, DiagnosticClass::Compile, message).at(
             Span::new(
                 self.source.id(),
-                crate::offset_u64(start),
-                crate::offset_u64(end),
+                crate::offset_u64(range.start),
+                crate::offset_u64(range.end),
             ),
             message,
         ))
@@ -717,6 +702,25 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].span.end <= pair[1].span.start)
         );
+    }
+
+    #[test]
+    fn malformed_literals_retain_their_diagnostic_byte_ranges() {
+        for (query, code, range) in [
+            (" 1.", "TQ-LEX-NUMBER-001", 1..3),
+            (" 2.5e-", "TQ-LEX-NUMBER-001", 1..6),
+            (r#""é\(.label)\q""#, "TQ-LEX-STRING-001", 12..14),
+            (r#""é\(.label"#, "TQ-LEX-INTERPOLATION-001", 3..11),
+        ] {
+            let source = SourceFile::new(SourceId::new(1), "query", query);
+            let error = lex(&source).unwrap_err();
+            let span = error.labels[0].span;
+            assert_eq!(
+                (error.code.as_str(), span.start..span.end),
+                (code, range),
+                "{query}"
+            );
+        }
     }
 
     #[test]

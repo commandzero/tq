@@ -7,6 +7,10 @@ Historical release entries retain their original ordering.
 
 ## [Unreleased]
 
+### Fixed
+
+- Accept jq keywords as field names in paths such as `.label` and `.item.break` (#104).
+
 ## [0.5.1] - 2026-11-05
 
 ### Changed
