@@ -106,6 +106,21 @@ Array and object constructors SHALL collect or combine generator results with jq
 - **WHEN** `{(.key): .value}` is evaluated with a string key
 - **THEN** it emits an object containing that dynamic key
 
+### Requirement: Keyword object keys
+The language SHALL treat every unquoted keyword as its literal spelling in object constructor and destructuring key positions. Keywords in expressions and quoted, variable, and computed keys SHALL retain their existing meanings.
+
+#### Scenario: Shorthand key
+- **WHEN** `{label}` runs on `{"label":"v"}`
+- **THEN** it emits `{"label":"v"}`
+
+#### Scenario: Explicit key with a keyword expression
+- **WHEN** `{if: (if true then 1 else 0 end)}` runs on `null`
+- **THEN** it emits `{"if":1}`
+
+#### Scenario: Object binding
+- **WHEN** `. as {label: $x} | $x` runs on `{"label":"v"}`
+- **THEN** it emits `"v"`
+
 ### Requirement: Conditionals and boolean control
 The language SHALL support `if/then/elif/else/end`, `and`, `or`, unary `not`, and alternative `//` with jq-compatible truthiness, short-circuiting, and result multiplicity.
 

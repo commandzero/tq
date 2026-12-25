@@ -39,17 +39,17 @@ jq-core-language.identity-value-types	jq-core-language	JSON-shaped runtime value
 jq-core-language.empty-versus-null	jq-core-language	JSON-shaped runtime values	Empty versus null	test:crates/tq-core/src/eval/tests.rs#wave_one_navigation_and_generators_compose
 jq-core-language.empty-array-condition	jq-core-language	jq-compatible truthiness	Empty array condition	test:crates/tq-core/src/eval/tests.rs#wave_two_construction_control_and_operators_compose
 jq-core-language.null-condition	jq-core-language	jq-compatible truthiness	Null condition	test:crates/tq-core/src/eval/tests.rs#wave_two_construction_control_and_operators_compose
-jq-core-language.parse-nested-composition	jq-core-language	Core lexical and grammatical forms	Parse nested composition	test:crates/tq-core/src/parser.rs#parses_the_complete_mvp_compatibility_query_surface
-jq-core-language.invalid-syntax	jq-core-language	Core lexical and grammatical forms	Invalid syntax	test:crates/tq-core/src/parser.rs#deferred_and_invalid_inputs_have_stable_classes
+jq-core-language.parse-nested-composition	jq-core-language	Core lexical and grammatical forms	Parse nested composition	test:crates/tq-core/src/parser/tests.rs#parses_mvp_expressions
+jq-core-language.invalid-syntax	jq-core-language	Core lexical and grammatical forms	Invalid syntax	test:crates/tq-core/src/parser/tests.rs#deferred_and_invalid_inputs_have_stable_classes
 jq-core-language.missing-object-member	jq-core-language	Field and computed access	Missing object member	test:crates/tq-core/src/eval/tests.rs#wave_one_navigation_and_generators_compose
 jq-core-language.negative-array-index	jq-core-language	Field and computed access	Negative array index	test:crates/tq-core/src/eval/tests.rs#wave_one_navigation_and_generators_compose
 jq-core-language.slice	jq-core-language	Field and computed access	Slice	test:crates/tq-core/src/eval/tests.rs#wave_one_navigation_and_generators_compose
 jq-core-language.invalid-index-type	jq-core-language	Field and computed access	Invalid index type	test:crates/tq-core/src/eval/tests.rs#wave_one_navigation_and_generators_compose
 jq-core-language.array-iteration	jq-core-language	Iteration and generators	Array iteration	test:crates/tq-core/src/eval/tests.rs#wave_one_navigation_and_generators_compose
 jq-core-language.pipe-multiplicity	jq-core-language	Iteration and generators	Pipe multiplicity	test:crates/tq-core/src/eval/tests.rs#wave_one_navigation_and_generators_compose
-jq-core-language.array-constructor	jq-core-language	Literal construction	Array constructor	test:crates/tq-core/src/parser.rs#parses_navigation_construction_control_variables_and_updates
-jq-core-language.object-shorthand	jq-core-language	Literal construction	Object shorthand	test:crates/tq-core/src/parser.rs#parses_navigation_construction_control_variables_and_updates
-jq-core-language.computed-object-key	jq-core-language	Literal construction	Computed object key	test:crates/tq-core/src/parser.rs#parses_navigation_construction_control_variables_and_updates
+jq-core-language.array-constructor	jq-core-language	Literal construction	Array constructor	test:crates/tq-core/src/parser/tests.rs#parses_navigation_construction_control_variables_and_updates
+jq-core-language.object-shorthand	jq-core-language	Literal construction	Object shorthand	test:crates/tq-core/src/parser/tests.rs#parses_navigation_construction_control_variables_and_updates
+jq-core-language.computed-object-key	jq-core-language	Literal construction	Computed object key	test:crates/tq-core/src/parser/tests.rs#parses_navigation_construction_control_variables_and_updates
 jq-core-language.alternative	jq-core-language	Conditionals and boolean control	Alternative	test:crates/tq-core/src/eval/tests.rs#wave_two_construction_control_and_operators_compose
 jq-core-language.boolean-short-circuit	jq-core-language	Conditionals and boolean control	Boolean short circuit	test:crates/tq-core/src/eval/tests.rs#wave_two_construction_control_and_operators_compose
 jq-core-language.deep-equality	jq-core-language	Comparison and ordering	Deep equality	test:crates/tq-core/src/eval/tests.rs#wave_two_construction_control_and_operators_compose
@@ -71,7 +71,7 @@ jq-core-language.catch-error	jq-core-language	Errors, optional access, and try/c
 jq-core-language.relative-update	jq-core-language	Path update operators	Relative update	test:crates/tq-core/src/eval/tests.rs#wave_three_variables_builtins_errors_and_updates_compose
 jq-core-language.selected-path-update	jq-core-language	Path update operators	Selected path update	test:crates/tq-core/src/eval/tests.rs#wave_three_variables_builtins_errors_and_updates_compose
 jq-core-language.invalid-update-path	jq-core-language	Path update operators	Invalid update path	test:crates/tq-core/src/eval/tests.rs#wave_three_variables_builtins_errors_and_updates_compose
-jq-core-language.deferred-reduce	jq-core-language	Deferred syntax is explicit	Deferred reduce	test:crates/tq-core/src/parser.rs#deferred_and_invalid_inputs_have_stable_classes
+jq-core-language.deferred-reduce	jq-core-language	Deferred syntax is explicit	Deferred reduce	test:crates/tq-core/src/parser/tests.rs#deferred_and_invalid_inputs_have_stable_classes
 performance-benchmarks.correct-result	performance-benchmarks	Correctness-gated performance cases	Correct result	test:crates/tq-test-support/tests/benchmark_gate.rs#correct_candidate_runs_warmup_and_requested_samples
 performance-benchmarks.incorrect-result	performance-benchmarks	Correctness-gated performance cases	Incorrect result	test:crates/tq-test-support/tests/benchmark_gate.rs#incorrect_candidate_never_receives_timing_samples
 performance-benchmarks.record-reference-baseline	performance-benchmarks	Baseline-first performance campaign	Record reference baseline	test:crates/tq-test-support/tests/benchmark_schema.rs#workload_catalog_is_schema_valid_and_gated
