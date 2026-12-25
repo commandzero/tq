@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Source-linked inventory for bounded user-filter composition admission.
 
 use serde_json::Value;
@@ -27,11 +29,12 @@ fn source_operation_variants(source: &str) -> Vec<String> {
     let start = source
         .find("pub(crate) enum Operation {")
         .expect("Operation enum");
-    let end = source[start..]
-        .find("\n}\n\n#[derive(Clone, Debug)]")
-        .map(|offset| start + offset)
+    let (variants, _) = source
+        .get(start..)
+        .unwrap()
+        .split_once("\n}\n\n#[derive(Clone, Debug)]")
         .expect("Operation enum end");
-    source[start..end]
+    variants
         .lines()
         .skip(1)
         .filter_map(|line| {
@@ -167,7 +170,7 @@ fn validate_contexts(
                 assert!(case.query.contains("def f($x):"));
                 assert!(case.query.contains("f("));
             }
-            _ => unreachable!(),
+            _ => panic!("unexpected variant in test fixture"),
         }
     }
     assert_eq!(families.len(), 12);
@@ -296,7 +299,7 @@ fn validate_arity_groups(
     cases: &Cases<'_>,
     witness_by_signature: &BTreeMap<String, String>,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
-    assert_ne!(groups, [] as [Value; 0]);
+    assert_ne!(groups, <[Value; 0]>::default());
     let mut names = BTreeSet::new();
     let mut signatures = BTreeSet::new();
     for group in groups {
@@ -638,11 +641,11 @@ fn execute_composition_query(
 fn direct_composition_query(query: &str) -> Option<String> {
     for name in ["__manual_operation_witness", "__manual_composition_witness"] {
         let prefix = format!("def {name}: ");
-        let Some(start) = query.find(&prefix) else {
+        let Some((before, rest)) = query.split_once(&prefix) else {
             continue;
         };
-        let body = query[start + prefix.len()..].strip_suffix(&format!("; {name}"))?;
-        return Some(format!("{}{}", &query[..start], body));
+        let body = rest.strip_suffix(&format!("; {name}"))?;
+        return Some(format!("{before}{body}"));
     }
     None
 }

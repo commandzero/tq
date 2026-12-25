@@ -88,13 +88,14 @@ impl PathAccumulator {
                 false
             } else {
                 charge()?;
-                self.paths[retained - 1] == self.paths[examined]
+                self.paths.get(..retained).and_then(|prefix| prefix.last())
+                    == self.paths.get(examined)
             };
             if !duplicate {
                 if retained != examined {
                     self.paths.swap(retained, examined);
                 }
-                retained += 1;
+                retained = super::following_index(retained);
             }
         }
         self.paths.truncate(retained);
@@ -142,15 +143,23 @@ fn sift_down(
             return Ok(());
         }
         let mut candidate = child;
-        if child + 1 < end {
+        if super::following_index(child) < end {
             charge()?;
-            if compare_paths_for_deletion(&paths[candidate], &paths[child + 1])
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "Both child indices are below the heap end, which is bounded by paths.len()."
+            )]
+            if compare_paths_for_deletion(&paths[candidate], &paths[super::following_index(child)])
                 == std::cmp::Ordering::Less
             {
-                candidate = child + 1;
+                candidate = super::following_index(child);
             }
         }
         charge()?;
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "The heap root and chosen child are both below end."
+        )]
         if compare_paths_for_deletion(&paths[root], &paths[candidate]) != std::cmp::Ordering::Less {
             return Ok(());
         }
@@ -234,7 +243,7 @@ mod tests {
             })
         );
         assert_eq!(charges, 0);
-        assert_eq!(accumulator.into_paths(), [] as [Path; 0]);
+        assert_eq!(accumulator.into_paths(), Vec::<Path>::new());
     }
 
     #[test]
@@ -258,7 +267,7 @@ mod tests {
             accumulator.push(&components, limits, &mut failing_charge),
             Err(VmError::Resource { resource: "steps" })
         );
-        assert_eq!(accumulator.paths, [] as [Path; 0]);
+        assert_eq!(accumulator.paths, Vec::<Path>::new());
         assert_eq!(accumulator.retained_lower_bound, 0);
 
         let mut successful_charge = || Ok(());

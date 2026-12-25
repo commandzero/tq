@@ -171,7 +171,7 @@ fn stream_reader_inner<R: Read, W: Write, E: Write>(
                     "TOON sequence input cannot currently be nested inside --stream".to_owned(),
                 )),
                 InputFormat::Auto | InputFormat::Json5 | InputFormat::JsonLines => {
-                    unreachable!("probe candidate")
+                    Err(RunError::Unsupported("invalid streaming probe candidate".to_owned()))
                 }
                 InputFormat::Csv | InputFormat::Tsv => Err(RunError::Unsupported(
                     "auto-detection selected delimited input, which cannot satisfy --stream"
@@ -197,6 +197,10 @@ fn stream_reader_inner<R: Read, W: Write, E: Write>(
         InputFormat::ToonSequence => Err(RunError::Unsupported(
             "TOON sequence input cannot currently be nested inside --stream".to_owned(),
         )),
+        #[allow(
+            clippy::unreachable,
+            reason = "JSON sequence observations are dispatched before stream decoding."
+        )]
         InputFormat::JsonSequence => unreachable!("handled before stream decoder selection"),
         InputFormat::Csv | InputFormat::Tsv => Err(RunError::Unsupported(
             "delimited input cannot satisfy --stream".to_owned(),
@@ -221,7 +225,13 @@ fn stream_projected_input<R: Read, W: Write, E: Write>(
         StructuredInput::Document(_)
         | StructuredInput::Proxy(_)
         | StructuredInput::Warning { .. } => {
-            unreachable!("native event projection emits values or failures")
+            #[allow(
+                clippy::unreachable,
+                reason = "The event projection was configured for values and parse failures."
+            )]
+            {
+                unreachable!("native event projection emits values or failures")
+            }
         }
     };
     let result = project_committed_input(
@@ -335,7 +345,10 @@ where
     use std::ops::ControlFlow;
     use tq_toon::EventConsumer;
 
-    let format = NativeFormat::from_input(format).expect("input is committed");
+    let format = NativeFormat::from_input(format).ok_or_else(|| FormatError::Parse {
+        format,
+        message: "missing committed input format".to_owned(),
+    })?;
     let staged_toon_events = requires_staged_toon_events(options, format.descriptor().input);
     if staged_toon_events {
         return project_staged_toon_input(options, format, reader, identity, documents, emit);
@@ -381,6 +394,10 @@ where
                 projector.reset();
                 publish(StructuredInput::Failure(failure))
             }
+            #[allow(
+                clippy::unreachable,
+                reason = "The event representation cannot emit documents."
+            )]
             NativeInputObservation::Document(_) => unreachable!("event representation"),
         }
         .map(|()| ControlFlow::Continue(()))
@@ -469,6 +486,10 @@ where
                     }
                 }
             }
+            #[allow(
+                clippy::unreachable,
+                reason = "The document representation cannot emit structural events."
+            )]
             NativeInputObservation::Event(_) => unreachable!("document representation"),
         };
         if let Some(error) = execution_error.borrow_mut().take() {

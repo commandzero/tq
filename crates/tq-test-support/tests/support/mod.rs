@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Shared test construction helpers.
 
 use std::path::{Path, PathBuf};
@@ -20,7 +22,7 @@ pub fn artifact(path: &str, file: &Path) -> ArtifactIdentity {
         });
     ArtifactIdentity {
         path: path.to_owned(),
-        bytes: bytes.len() as u64,
+        bytes: u64::try_from(bytes.len()).unwrap(),
         sha256,
     }
 }

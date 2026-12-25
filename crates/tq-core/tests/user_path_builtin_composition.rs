@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM coverage for scalar path built-ins and captured arguments.
 
 use tq_core::{

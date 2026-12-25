@@ -172,6 +172,10 @@ impl PreparedTape {
             writer::write_key(out, key, palette)?;
             out.write_all(b":")?;
         }
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Rendering follows the bounded tape nesting depth with at most two indent levels per container."
+        )]
         let content_depth = depth + usize::from(key.is_some()) + usize::from(prefix.is_some());
         for (position, (field_key, child)) in fields.iter().enumerate() {
             let inline_first = list_item && position == 0;
@@ -243,6 +247,10 @@ impl PreparedTape {
             output.cfg,
             output.palette,
         )?;
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Rendering follows the bounded tape nesting depth with at most two indent levels per container."
+        )]
         let content_depth = depth + 1 + usize::from(prefix.is_some());
         cursor.rewind();
         while let Some(entry) = self.object_cursor_next(&mut cursor)? {
@@ -415,6 +423,10 @@ impl PreparedTape {
         schema: &RowSchema,
         output: &mut RenderOutput<'_, W>,
     ) -> Result<(), TapeError> {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Rendering follows the bounded tape nesting depth with at most two indent levels per container."
+        )]
         let row_depth = depth + 1;
         for position in 0..count {
             let child = self.array_cursor_child(cursor, position)?;
@@ -457,6 +469,10 @@ impl PreparedTape {
             output.cfg,
             output.palette,
         )?;
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Rendering follows the bounded tape nesting depth with at most two indent levels per container."
+        )]
         let item_depth = depth + 1;
         for position in 0..count {
             let child = self.array_cursor_child(cursor, position)?;
@@ -524,6 +540,10 @@ impl PreparedTape {
             charge.grow(key_bytes)?;
             let tag = self.header(*child)?.0;
             let children = if tag == 6 {
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "Rendering follows the bounded tape nesting depth with at most two indent levels per container."
+                )]
                 let Some(children) =
                     self.scalar_row_schema(*child, charge, depth + 1, field_count, schema_bytes)?
                 else {
@@ -549,10 +569,11 @@ impl PreparedTape {
         }
         if schema.fields.len() <= 8 {
             let mut charge = self.arena.memory_charge();
-            charge.grow(8 * std::mem::size_of::<u64>())?;
+            charge.grow(std::mem::size_of::<[u64; 8]>())?;
             let mut children = [0_u64; 8];
             if self.ordered_object_children(index, schema, &mut children)? {
-                return self.matches_ordered_children(schema, &children[..schema.fields.len()]);
+                return self
+                    .matches_ordered_children(schema, children.split_at(schema.fields.len()).0);
             }
         }
         self.matches_row_schema_fallback(index, schema)
@@ -596,7 +617,10 @@ impl PreparedTape {
             else {
                 return Ok(false);
             };
-            let child = fields[position].1;
+            let child = fields
+                .get(position)
+                .ok_or(TapeError::Structure("row field missing"))?
+                .1;
             if let Some(children) = &field.children {
                 if !self.matches_row_schema(child, children)? {
                     return Ok(false);
@@ -619,12 +643,12 @@ impl PreparedTape {
     ) -> Result<(), TapeError> {
         if schema.fields.len() <= 8 {
             let mut charge = self.arena.memory_charge();
-            charge.grow(8 * std::mem::size_of::<u64>())?;
+            charge.grow(std::mem::size_of::<[u64; 8]>())?;
             let mut children = [0_u64; 8];
             if self.ordered_object_children(index, schema, &mut children)? {
                 return self.write_ordered_scalar_row(
                     schema,
-                    &children[..schema.fields.len()],
+                    children.split_at(schema.fields.len()).0,
                     out,
                     cfg,
                     palette,
@@ -680,7 +704,10 @@ impl PreparedTape {
             let position = fields
                 .binary_search_by(|(key, _)| key.as_str().cmp(field.key.as_ref()))
                 .map_err(|_| TapeError::Structure("row field missing"))?;
-            let child = fields[position].1;
+            let child = fields
+                .get(position)
+                .ok_or(TapeError::Structure("row field missing"))?
+                .1;
             if let Some(children) = &field.children {
                 self.write_scalar_row(child, children, out, cfg, palette, first)?;
             } else {

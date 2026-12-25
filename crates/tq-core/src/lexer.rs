@@ -104,8 +104,8 @@ pub(crate) fn validate_utf8<'a>(
             .at(
                 Span::new(
                     source,
-                    error.valid_up_to() as u64,
-                    error.valid_up_to().saturating_add(1) as u64,
+                    crate::offset_u64(error.valid_up_to()),
+                    crate::offset_u64(error.valid_up_to().saturating_add(1)),
                 ),
                 "invalid UTF-8 byte",
             ),
@@ -125,7 +125,7 @@ impl Lexer<'_> {
         while self.index < self.bytes.len() {
             self.next_token()?;
         }
-        let offset = self.index as u64;
+        let offset = crate::offset_u64(self.index);
         self.tokens.push(Token {
             kind: TokenKind::EndOfInput,
             span: Span::new(self.source.id(), offset, offset),
@@ -133,9 +133,34 @@ impl Lexer<'_> {
         Ok(self.tokens)
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Only matched bytes advance the cursor, bounded by the source slice length."
+    )]
+    fn advance(&mut self, count: usize) {
+        debug_assert!(
+            self.bytes
+                .get(self.index..)
+                .is_some_and(|tail| tail.len() >= count)
+        );
+        self.index += count;
+    }
+
+    #[allow(
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        reason = "Token endpoints are ordered ASCII delimiters or EOF in the same UTF-8 source."
+    )]
+    fn token_text(&self, start: usize, end: usize) -> &str {
+        &self.source.text()[start..end]
+    }
+
     fn next_token(&mut self) -> Result<(), Box<Diagnostic>> {
-        match self.bytes[self.index] {
-            byte if byte.is_ascii_whitespace() => self.index += 1,
+        let Some(&byte) = self.bytes.get(self.index) else {
+            return Err(self.error("TQ-LEX-TOKEN-001", "unexpected end of query"));
+        };
+        match byte {
+            byte if byte.is_ascii_whitespace() => self.advance(1),
             b'#' => self.comment(),
             b'.' => self.dot(),
             b'?' => self.single(TokenKind::Question),
@@ -169,14 +194,18 @@ impl Lexer<'_> {
     }
 
     fn comment(&mut self) {
-        while self.index < self.bytes.len() && self.bytes[self.index] != b'\n' {
-            self.index += 1;
+        while self
+            .bytes
+            .get(self.index)
+            .is_some_and(|&byte| byte != b'\n')
+        {
+            self.advance(1);
         }
     }
 
     fn dot(&mut self) {
         let start = self.index;
-        self.index += 1;
+        self.advance(1);
         let kind = if self.take(b'.') {
             TokenKind::DotDot
         } else {
@@ -187,7 +216,7 @@ impl Lexer<'_> {
 
     fn slash(&mut self) {
         let start = self.index;
-        self.index += 1;
+        self.advance(1);
         let kind = if self.take(b'/') {
             if self.take(b'=') {
                 TokenKind::AlternativeUpdate
@@ -204,7 +233,7 @@ impl Lexer<'_> {
 
     fn operator(&mut self, second: u8, combined: TokenKind, single: TokenKind) {
         let start = self.index;
-        self.index += 1;
+        self.advance(1);
         let kind = if self.take(second) { combined } else { single };
         self.push(start, kind);
     }
@@ -215,7 +244,7 @@ impl Lexer<'_> {
         combined: TokenKind,
     ) -> Result<(), Box<Diagnostic>> {
         let start = self.index;
-        self.index += 1;
+        self.advance(1);
         if !self.take(second) {
             return Err(self.error_at(
                 "TQ-LEX-TOKEN-001",
@@ -230,25 +259,30 @@ impl Lexer<'_> {
 
     fn single(&mut self, kind: TokenKind) {
         let start = self.index;
-        self.index += 1;
+        self.advance(1);
         self.push(start, kind);
     }
 
     fn string(&mut self) -> Result<(), Box<Diagnostic>> {
         let start = self.index;
-        self.index += 1;
-        let mut fragment_start = self.index;
+        self.advance(1);
+        let opening_end = self.index;
+        let mut fragment_start = opening_end;
         let mut interpolated = false;
-        while self.index < self.bytes.len() {
-            let byte = self.bytes[self.index];
-            if byte == b'\\' && self.bytes.get(self.index + 1) == Some(&b'(') {
+        while let Some(&byte) = self.bytes.get(self.index) {
+            if byte == b'\\'
+                && self
+                    .bytes
+                    .get(self.index..)
+                    .is_some_and(|tail| tail.starts_with(b"\\("))
+            {
                 if !interpolated {
-                    self.push_span(start, start + 1, TokenKind::StringStart);
+                    self.push_span(start, opening_end, TokenKind::StringStart);
                     interpolated = true;
                 }
                 self.push_fragment(fragment_start, self.index)?;
                 let interpolation_start = self.index;
-                self.index += 2;
+                self.advance(2);
                 self.push_span(
                     interpolation_start,
                     self.index,
@@ -262,12 +296,12 @@ impl Lexer<'_> {
                 if interpolated {
                     self.push_fragment(fragment_start, self.index)?;
                     let close = self.index;
-                    self.index += 1;
+                    self.advance(1);
                     self.push_span(close, self.index, TokenKind::StringEnd);
                     return Ok(());
                 }
-                self.index += 1;
-                let token = &self.source.text()[start..self.index];
+                self.advance(1);
+                let token = self.token_text(start, self.index);
                 let decoded: String = serde_json::from_str(token).map_err(|_| {
                     self.error_at(
                         "TQ-LEX-STRING-001",
@@ -286,7 +320,7 @@ impl Lexer<'_> {
                     self.index,
                 ));
             } else {
-                self.index += 1;
+                self.advance(1);
             }
         }
         Err(self.error_at(
@@ -299,20 +333,26 @@ impl Lexer<'_> {
 
     fn interpolation(&mut self, start: usize) -> Result<(), Box<Diagnostic>> {
         let mut depth = 1_usize;
-        while self.index < self.bytes.len() {
-            match self.bytes[self.index] {
+        while let Some(&byte) = self.bytes.get(self.index) {
+            match byte {
                 b'(' => {
                     depth = depth.saturating_add(1);
                     self.single(TokenKind::LeftParen);
                 }
                 b')' if depth == 1 => {
                     let close = self.index;
-                    self.index += 1;
+                    self.advance(1);
                     self.push_span(close, self.index, TokenKind::InterpolationEnd);
                     return Ok(());
                 }
                 b')' => {
-                    depth -= 1;
+                    #[allow(
+                        clippy::arithmetic_side_effects,
+                        reason = "Depth starts at one and the preceding arm returns at one."
+                    )]
+                    {
+                        depth -= 1;
+                    }
                     self.single(TokenKind::RightParen);
                 }
                 _ => self.next_token()?,
@@ -327,7 +367,7 @@ impl Lexer<'_> {
     }
 
     fn push_fragment(&mut self, start: usize, end: usize) -> Result<(), Box<Diagnostic>> {
-        let encoded = format!("\"{}\"", &self.source.text()[start..end]);
+        let encoded = format!("\"{}\"", self.token_text(start, end));
         let decoded: String = serde_json::from_str(&encoded)
             .map_err(|_| self.error_at("TQ-LEX-STRING-001", "invalid string escape", start, end))?;
         self.push_span(start, end, TokenKind::StringFragment(decoded.into()));
@@ -336,7 +376,7 @@ impl Lexer<'_> {
 
     fn variable(&mut self) -> Result<(), Box<Diagnostic>> {
         let start = self.index;
-        self.index += 1;
+        self.advance(1);
         let name_start = self.index;
         if !self
             .bytes
@@ -350,23 +390,23 @@ impl Lexer<'_> {
                 self.index,
             ));
         }
-        self.index += 1;
+        self.advance(1);
         while self
             .bytes
             .get(self.index)
             .is_some_and(|byte| identifier_continue(*byte))
         {
-            self.index += 1;
+            self.advance(1);
         }
         self.qualified_tail(start)?;
-        let name: Arc<str> = self.source.text()[name_start..self.index].into();
+        let name: Arc<str> = self.token_text(name_start, self.index).into();
         self.push(start, TokenKind::Variable(name));
         Ok(())
     }
 
     fn format_string(&mut self) -> Result<(), Box<Diagnostic>> {
         let start = self.index;
-        self.index += 1;
+        self.advance(1);
         if !self
             .bytes
             .get(self.index)
@@ -384,26 +424,26 @@ impl Lexer<'_> {
             .get(self.index)
             .is_some_and(|byte| identifier_continue(*byte))
         {
-            self.index += 1;
+            self.advance(1);
         }
-        let name: Arc<str> = self.source.text()[start..self.index].into();
+        let name: Arc<str> = self.token_text(start, self.index).into();
         self.push(start, TokenKind::Format(name));
         Ok(())
     }
 
     fn number(&mut self) -> Result<(), Box<Diagnostic>> {
         let start = self.index;
-        if self.bytes[self.index] == b'0' {
-            self.index += 1;
+        if self.bytes.get(self.index) == Some(&b'0') {
+            self.advance(1);
         } else {
             while self.bytes.get(self.index).is_some_and(u8::is_ascii_digit) {
-                self.index += 1;
+                self.advance(1);
             }
         }
         if self.take(b'.') {
             let fraction = self.index;
             while self.bytes.get(self.index).is_some_and(u8::is_ascii_digit) {
-                self.index += 1;
+                self.advance(1);
             }
             if fraction == self.index {
                 return Err(self.error_at(
@@ -415,13 +455,13 @@ impl Lexer<'_> {
             }
         }
         if matches!(self.bytes.get(self.index), Some(b'e' | b'E')) {
-            self.index += 1;
+            self.advance(1);
             if matches!(self.bytes.get(self.index), Some(b'+' | b'-')) {
-                self.index += 1;
+                self.advance(1);
             }
             let exponent = self.index;
             while self.bytes.get(self.index).is_some_and(u8::is_ascii_digit) {
-                self.index += 1;
+                self.advance(1);
             }
             if exponent == self.index {
                 return Err(self.error_at(
@@ -432,23 +472,23 @@ impl Lexer<'_> {
                 ));
             }
         }
-        let value: Arc<str> = self.source.text()[start..self.index].into();
+        let value: Arc<str> = self.token_text(start, self.index).into();
         self.push(start, TokenKind::Number(value));
         Ok(())
     }
 
     fn identifier(&mut self) -> Result<(), Box<Diagnostic>> {
         let start = self.index;
-        self.index += 1;
+        self.advance(1);
         while self
             .bytes
             .get(self.index)
             .is_some_and(|byte| identifier_continue(*byte))
         {
-            self.index += 1;
+            self.advance(1);
         }
         self.qualified_tail(start)?;
-        let text = &self.source.text()[start..self.index];
+        let text = self.token_text(start, self.index);
         let kind = match text {
             "if" => TokenKind::If,
             "then" => TokenKind::Then,
@@ -480,7 +520,7 @@ impl Lexer<'_> {
 
     fn qualified_tail(&mut self, start: usize) -> Result<(), Box<Diagnostic>> {
         while self.bytes.get(self.index..self.index.saturating_add(2)) == Some(b"::") {
-            self.index += 2;
+            self.advance(2);
             if !self
                 .bytes
                 .get(self.index)
@@ -493,13 +533,13 @@ impl Lexer<'_> {
                     self.index,
                 ));
             }
-            self.index += 1;
+            self.advance(1);
             while self
                 .bytes
                 .get(self.index)
                 .is_some_and(|byte| identifier_continue(*byte))
             {
-                self.index += 1;
+                self.advance(1);
             }
         }
         Ok(())
@@ -507,7 +547,7 @@ impl Lexer<'_> {
 
     fn take(&mut self, byte: u8) -> bool {
         if self.bytes.get(self.index) == Some(&byte) {
-            self.index += 1;
+            self.advance(1);
             true
         } else {
             false
@@ -521,7 +561,11 @@ impl Lexer<'_> {
     fn push_span(&mut self, start: usize, end: usize, kind: TokenKind) {
         self.tokens.push(Token {
             kind,
-            span: Span::new(self.source.id(), start as u64, end as u64),
+            span: Span::new(
+                self.source.id(),
+                crate::offset_u64(start),
+                crate::offset_u64(end),
+            ),
         });
     }
 
@@ -531,7 +575,11 @@ impl Lexer<'_> {
 
     fn error_at(&self, code: &str, message: &str, start: usize, end: usize) -> Box<Diagnostic> {
         Box::new(Diagnostic::new(code, DiagnosticClass::Compile, message).at(
-            Span::new(self.source.id(), start as u64, end as u64),
+            Span::new(
+                self.source.id(),
+                crate::offset_u64(start),
+                crate::offset_u64(end),
+            ),
             message,
         ))
     }
@@ -629,7 +677,7 @@ mod tests {
             matches!(&token.kind, TokenKind::StringFragment(value) if value.contains("literal=\\(x)"))
         }));
         assert!(matches!(
-            tokens[tokens.len() - 2].kind,
+            tokens.iter().rev().nth(1).unwrap().kind,
             TokenKind::StringEnd
         ));
     }

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! The executable manual corpus needs only committed fixtures, not its source checkout.
 
 use std::{fs, path::Path, time::Duration};

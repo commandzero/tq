@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Explicit native-accounting validation on macOS and Linux.
 //!
 //! This is an ignored, evidence-producing test rather than a campaign. It
@@ -498,7 +500,12 @@ fn run_validation() -> io::Result<PathBuf> {
         .open(run_directory.join("errors.jsonl"))?;
 
     let cases = validation_cases(page_size)?;
-    let mut records = Vec::with_capacity(cases.len() * repetitions);
+    let mut records = Vec::with_capacity(
+        cases
+            .len()
+            .checked_mul(repetitions)
+            .expect("fixture count fits usize"),
+    );
     for case in cases {
         for repetition in 0..repetitions {
             let native = match run_native(&case.args, case.rss_limit_bytes) {
@@ -940,7 +947,11 @@ fn run_worker_isolation_validation() -> io::Result<PathBuf> {
         .create_new(true)
         .write(true)
         .open(&errors_path)?;
-    let mut records = Vec::with_capacity(repetitions * 6);
+    let mut records = Vec::with_capacity(
+        repetitions
+            .checked_mul(6)
+            .expect("fixture count fits usize"),
+    );
     let mut validation_failures = Vec::new();
 
     for parent_bytes in WORKER_PARENT_ALLOCATIONS {
@@ -1380,8 +1391,11 @@ fn worker_isolation_summary(
                 .peak_rss_bytes
                 .is_some_and(|rss| rss.saturating_sub(zero_rss) >= MEANINGFUL_BURST_BYTES)
         });
-    let independent_verified =
-        records.len() >= repetitions * 6 && records.iter().all(worker_pair_matches);
+    let independent_verified = records.len()
+        >= repetitions
+            .checked_mul(6)
+            .expect("fixture count fits usize")
+        && records.iter().all(worker_pair_matches);
     Some(WorkerIsolationEvidence {
         collector_source_sha256: worker_source,
         coordinator_controls: controls,
@@ -1548,7 +1562,8 @@ fn rss_comparison_failures(records: &[Record]) -> Vec<String> {
             .as_ref()
             .is_some_and(|comparison| !comparison.within_page_aware_tolerance)
         {
-            *counts.entry(record.case.clone()).or_insert(0_usize) += 1;
+            let count = counts.entry(record.case.clone()).or_insert(0_usize);
+            *count = count.checked_add(1).expect("record count fits usize");
         }
     }
     counts
@@ -1566,14 +1581,16 @@ fn cpu_comparison_failures(records: &[Record]) -> Vec<String> {
             continue;
         };
         if !comparison.user.within_tolerance {
-            *counts
+            let count = counts
                 .entry(format!("{} user CPU", record.case))
-                .or_insert(0_usize) += 1;
+                .or_insert(0_usize);
+            *count = count.checked_add(1).expect("record count fits usize");
         }
         if !comparison.system.within_tolerance {
-            *counts
+            let count = counts
                 .entry(format!("{} system CPU", record.case))
-                .or_insert(0_usize) += 1;
+                .or_insert(0_usize);
+            *count = count.checked_add(1).expect("record count fits usize");
         }
     }
     counts
@@ -1767,6 +1784,10 @@ fn page_round_up(bytes: u64, page_size: u64) -> io::Result<u64> {
     if page_size == 0 {
         return Err(io::Error::other("page size was zero"));
     }
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The zero page size is rejected before subtraction and division. Addition is checked."
+    )]
     let pages = bytes
         .checked_add(page_size - 1)
         .ok_or_else(|| io::Error::other("page rounding overflow"))?
@@ -2564,7 +2585,7 @@ fn file_sha256(path: &Path) -> io::Result<String> {
 }
 
 fn hex_digest(digest: &[u8]) -> String {
-    let mut hex = String::with_capacity(digest.len() * 2);
+    let mut hex = String::with_capacity(digest.len().checked_mul(2).expect("digest fits usize"));
     for byte in digest {
         write!(hex, "{byte:02x}").expect("writing to String cannot fail");
     }
@@ -2737,6 +2758,10 @@ fn parse_decimal_seconds(value: &str) -> Option<u128> {
     let whole = whole.parse::<u128>().ok()?;
     let mut micros = 0_u128;
     let mut digits = 0;
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The iterator yields at most six fractional digits."
+    )]
     for digit in fraction.chars().take(6) {
         micros = micros
             .checked_mul(10)?

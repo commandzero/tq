@@ -38,14 +38,14 @@ use super::value_ops::{
 };
 use super::{
     Environment, Evaluation, INPUT_FILENAME, INPUT_LINE_NUMBER, ambient_platform, ambient_value,
-    capability_denied, charge_managed_step, error_message, generator, input_context_value, invalid,
-    iterate, limit_count, path_builtin, resource, runtime, scalar, sql, variable_value,
+    capability_denied, charge_managed_step, child_depth, error_message, following_index, generator,
+    input_context_value, invalid, iterate, limit_count, line_number_value, path_builtin, resource,
+    runtime, runtime_number, scalar, sql, variable_value,
 };
 use crate::ast::{AssignmentOperator, BinaryOperator, ParameterKind};
 use crate::bytecode::{InterpolationOperand, Operation};
 use crate::{
-    InputCursor, Number, Object, Path, PathComponent, Value, VmError, VmObservations, format,
-    stdlib,
+    InputCursor, Object, Path, PathComponent, Value, VmError, VmObservations, format, stdlib,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -103,11 +103,15 @@ pub(super) fn evaluate(
             let _ = emit(Err(resource("value-stack")), observations);
             break;
         }
-        observations.steps += 1;
+        observations.record_step();
         let mut delivered_from_path = false;
         let (mut work, delivered) = if let Some(work) = current.take() {
             (work, None)
         } else {
+            #[allow(
+                clippy::expect_used,
+                reason = "The loop requires current work or a pending task and the current branch was empty."
+            )]
             match pending.pop().expect("pending work is present") {
                 GeneratorTask::Eval(work) => (work, None),
                 GeneratorTask::InvokeBuiltin {
@@ -150,7 +154,7 @@ pub(super) fn evaluate(
                             if observations.steps >= limits.steps {
                                 return Err(resource("vm-steps"));
                             }
-                            observations.steps += 1;
+                            observations.record_step();
                             Ok(())
                         };
                         let (scalar_result, getpath_path): (
@@ -360,7 +364,11 @@ pub(super) fn evaluate(
                     frames,
                     continuations,
                 } => 'regex: {
-                    let flags_index = usize::from(matches!(name.as_ref(), "sub" | "gsub")) + 1;
+                    let flags_index = if matches!(name.as_ref(), "sub" | "gsub") {
+                        2
+                    } else {
+                        1
+                    };
                     let Some(pattern_value) = arguments.first() else {
                         break 'regex regex_error_work(
                             bytecode,
@@ -624,6 +632,10 @@ pub(super) fn evaluate(
                                 }
                             }
                         }
+                        #[allow(
+                            clippy::unreachable,
+                            reason = "The regex shape check admits only the explicitly dispatched builtins."
+                        )]
                         _ => unreachable!("regex dispatch is exhaustive"),
                     }
                 }
@@ -732,7 +744,7 @@ pub(super) fn evaluate(
                     match pull {
                         Ok(Some(stdlib::RegexPull::Span { start, end })) => 'split: {
                             let value = match stdlib::regex_split_piece(
-                                &input[copied..start],
+                                input.split_at(start).0.split_at(copied).1,
                                 limits,
                                 &checkpoint,
                             ) {
@@ -783,7 +795,7 @@ pub(super) fn evaluate(
                         }
                         Ok(None) => 'split: {
                             let value = match stdlib::regex_split_piece(
-                                &input[copied..],
+                                input.split_at(copied).1,
                                 limits,
                                 &checkpoint,
                             ) {
@@ -1000,7 +1012,7 @@ pub(super) fn evaluate(
                         if observations.steps >= limits.steps {
                             return Err(resource("vm-steps"));
                         }
-                        observations.steps += 1;
+                        observations.record_step();
                         Ok(())
                     };
                     match state.next(&mut charge) {
@@ -1060,10 +1072,10 @@ pub(super) fn evaluate(
                     let Some(value) = values.get(next).cloned() else {
                         continue;
                     };
-                    if next + 1 < values.len() {
+                    if following_index(next) < values.len() {
                         pending.push(GeneratorTask::Iterate {
                             values,
-                            next: next + 1,
+                            next: following_index(next),
                             environment: Arc::clone(&environment),
                             frames: Arc::clone(&frames),
                             continuations: continuations.clone(),
@@ -1230,7 +1242,7 @@ pub(super) fn evaluate(
                     if let Some(value) = inputs.get(next) {
                         pending.push(GeneratorTask::MapArray {
                             inputs: Arc::clone(&inputs),
-                            next: next + 1,
+                            next: following_index(next),
                             argument,
                             values: Rc::clone(&values),
                             first_only,
@@ -1289,7 +1301,7 @@ pub(super) fn evaluate(
                     if let Some((key, value)) = entries.get(next) {
                         pending.push(GeneratorTask::MapObject {
                             entries: Arc::clone(&entries),
-                            next: next + 1,
+                            next: following_index(next),
                             argument,
                             values: Rc::clone(&values),
                             environment: Arc::clone(&environment),
@@ -1372,7 +1384,7 @@ pub(super) fn evaluate(
                             Ok(callback_origin) => {
                                 pending.push(GeneratorTask::CollectSortKeys {
                                     values: Arc::clone(&values),
-                                    next: next + 1,
+                                    next: following_index(next),
                                     argument,
                                     keyed_values: Rc::clone(&keyed_values),
                                     mode,
@@ -1918,6 +1930,10 @@ pub(super) fn evaluate(
                             Some(result),
                         )
                     } else {
+                        #[allow(
+                            clippy::expect_used,
+                            reason = "The target length was checked before borrowing the same unchanged assignment state."
+                        )]
                         let target = state
                             .borrow()
                             .targets
@@ -1989,7 +2005,13 @@ pub(super) fn evaluate(
                     if accepted.get() {
                         continue;
                     }
-                    let Some(target) = state.borrow().targets.get(next - 1).cloned() else {
+                    let Some(target) = state
+                        .borrow()
+                        .targets
+                        .get(..next)
+                        .and_then(|prefix| prefix.last())
+                        .cloned()
+                    else {
                         continue;
                     };
                     let mut charge =
@@ -2274,7 +2296,7 @@ pub(super) fn evaluate(
                     if let Some(value) = inputs.get(next).cloned() {
                         pending.push(GeneratorTask::WalkArray {
                             inputs,
-                            next: next + 1,
+                            next: following_index(next),
                             callback,
                             depth,
                             values: Rc::clone(&values),
@@ -2319,7 +2341,7 @@ pub(super) fn evaluate(
                     if let Some((key, value)) = entries.get(next).cloned() {
                         pending.push(GeneratorTask::WalkObject {
                             entries,
-                            next: next + 1,
+                            next: following_index(next),
                             callback,
                             depth,
                             values: Rc::clone(&values),
@@ -2376,7 +2398,8 @@ pub(super) fn evaluate(
         let value = if let Some(result) = delivered {
             Some(result)
         } else {
-            let Some(instruction) = bytecode.instructions().get(work.node as usize) else {
+            let Some(instruction) = bytecode.instructions().get(crate::operand_index(work.node))
+            else {
                 let _ = emit(
                     Err(invalid("tree instruction missing after validation")),
                     observations,
@@ -2398,7 +2421,7 @@ pub(super) fn evaluate(
                     Some(
                         bytecode
                             .constants()
-                            .get(*index as usize)
+                            .get(crate::operand_index(*index))
                             .cloned()
                             .ok_or_else(|| invalid("literal missing after validation")),
                     )
@@ -2753,7 +2776,7 @@ pub(super) fn evaluate(
                         .iter()
                         .rev()
                         .find(|frame| frame.symbol == *function)
-                        .and_then(|frame| frame.filters.get(*parameter as usize))
+                        .and_then(|frame| frame.filters.get(crate::operand_index(*parameter)))
                         .and_then(Clone::clone);
                     match argument {
                         Some(argument) => {
@@ -2830,7 +2853,11 @@ pub(super) fn evaluate(
                         };
                     }
                     values.resize(arguments.len(), None);
-                    let first = order[0];
+                    let Some(&first_node) = order.first().and_then(|&slot| arguments.get(slot))
+                    else {
+                        let _ = emit(Err(invalid("missing first builtin argument")), observations);
+                        return observations;
+                    };
                     let mut continuations = std::mem::take(&mut work.continuations);
                     continuations.push(GeneratorContinuation::RegexArguments {
                         name,
@@ -2845,7 +2872,7 @@ pub(super) fn evaluate(
                         frames: Arc::clone(&work.frames),
                     });
                     pending.push(GeneratorTask::Eval(GeneratorWork {
-                        node: arguments[first],
+                        node: first_node,
                         input: work.input.clone(),
                         origin: work.origin.clone(),
                         environment: Arc::clone(&work.environment),
@@ -3065,6 +3092,10 @@ pub(super) fn evaluate(
                             }));
                             None
                         }
+                        #[allow(
+                            clippy::unreachable,
+                            reason = "The guard lists exactly the path builtin names handled above."
+                        )]
                         _ => unreachable!("path builtin guard is exhaustive"),
                     }
                 }
@@ -3074,6 +3105,10 @@ pub(super) fn evaluate(
                             .string(*name)
                             .is_some_and(|name| scalar::supports(name, 0)) =>
                 {
+                    #[allow(
+                        clippy::expect_used,
+                        reason = "The match guard just resolved this immutable string and checked scalar support."
+                    )]
                     let name = bytecode.string(*name).expect("validated scalar name");
                     // Retain the charge for the InvokeBuiltin task avoided by this path.
                     if let Err(error) =
@@ -3153,6 +3188,10 @@ pub(super) fn evaluate(
                         });
                         let mut continuations = std::mem::take(&mut work.continuations);
                         continuations.push(GeneratorContinuation::ArrayItem(values));
+                        #[allow(
+                            clippy::indexing_slicing,
+                            reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+                        )]
                         pending.push(GeneratorTask::Eval(GeneratorWork {
                             node: arguments[0],
                             input,
@@ -3178,7 +3217,12 @@ pub(super) fn evaluate(
                         }
                         values.resize(arguments.len(), None);
                         let order = builtin_argument_order(&name, arguments.len());
-                        let first = order[0];
+                        let Some(&first_node) = order.first().and_then(|&slot| arguments.get(slot))
+                        else {
+                            let _ =
+                                emit(Err(invalid("missing first builtin argument")), observations);
+                            return observations;
+                        };
                         let mut continuations = std::mem::take(&mut work.continuations);
                         continuations.push(GeneratorContinuation::BuiltinArguments {
                             name,
@@ -3192,7 +3236,7 @@ pub(super) fn evaluate(
                             frames: Arc::clone(&frames),
                         });
                         pending.push(GeneratorTask::Eval(GeneratorWork {
-                            node: arguments[first],
+                            node: first_node,
                             input,
                             origin,
                             environment,
@@ -3323,13 +3367,7 @@ pub(super) fn evaluate(
                                         "input_line_number",
                                     )
                                 },
-                                |context| {
-                                    Ok(Value::Number(
-                                        Number::parse(&context.line_number.to_string()).expect(
-                                            "a source line number is an admitted exact integer",
-                                        ),
-                                    ))
-                                },
+                                |context| Ok(line_number_value(context.line_number)),
                             )
                     };
                     match value {
@@ -3383,7 +3421,13 @@ pub(super) fn evaluate(
                     });
                     work.continuations
                         .push(GeneratorContinuation::AddItem(state));
-                    work.node = arguments[0];
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+                    )]
+                    {
+                        work.node = arguments[0];
+                    }
                     current = Some(work);
                     continue 'generator;
                 }
@@ -3448,7 +3492,13 @@ pub(super) fn evaluate(
                     });
                     work.continuations
                         .push(GeneratorContinuation::PullConsumer { state });
-                    work.node = arguments[0];
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+                    )]
+                    {
+                        work.node = arguments[0];
+                    }
                     current = Some(work);
                     continue 'generator;
                 }
@@ -3462,24 +3512,18 @@ pub(super) fn evaluate(
                         .string(*name)
                         .is_some_and(|name| name.as_ref() == "first")
                     {
-                        0_i64
+                        0_i32
                     } else {
-                        -1_i64
+                        -1_i32
                     };
-                    let index_value = Value::Number(
-                        Number::parse(&index.to_string())
-                            .expect("literal pull index is a valid number"),
-                    );
+                    let index_value = runtime_number(f64::from(index));
                     let mut result = access_index(&work.input, &index_value);
                     if result.is_ok() {
                         let mut charge =
                             || charge_managed_step(&mut observations, limits, cancellation, stop);
                         result_origin = match index_origin(
                             &work.input,
-                            #[allow(clippy::cast_precision_loss)]
-                            {
-                                index as f64
-                            },
+                            f64::from(index),
                             work.origin.as_ref(),
                             limits,
                             &mut charge,
@@ -3546,7 +3590,13 @@ pub(super) fn evaluate(
                     let state = Rc::new(RefCell::new(generator::FromStreamState::new()));
                     work.continuations
                         .push(GeneratorContinuation::FromStreamItem(state));
-                    work.node = arguments[0];
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+                    )]
+                    {
+                        work.node = arguments[0];
+                    }
                     current = Some(work);
                     continue 'generator;
                 }
@@ -3560,7 +3610,13 @@ pub(super) fn evaluate(
                         .push(GeneratorContinuation::TruncateStreamItem {
                             count: work.input.clone(),
                         });
-                    work.node = arguments[0];
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+                    )]
+                    {
+                        work.node = arguments[0];
+                    }
                     current = Some(work);
                     continue 'generator;
                 }
@@ -3722,6 +3778,10 @@ pub(super) fn evaluate(
                     let entries = match scalar::bounded_to_entries(&work.input, limits, &mut charge)
                     {
                         Ok(Value::Array(entries)) => entries,
+                        #[allow(
+                            clippy::unreachable,
+                            reason = "The to_entries result constructor always wraps a vector in Value::Array."
+                        )]
                         Ok(_) => unreachable!("to_entries always returns an array"),
                         Err(error) => {
                             let _ = emit(Err(error), observations);
@@ -3831,6 +3891,10 @@ pub(super) fn evaluate(
                         "group_by" => KeyedCollectionMode::Group,
                         "min_by" => KeyedCollectionMode::Min,
                         "max_by" => KeyedCollectionMode::Max,
+                        #[allow(
+                            clippy::unreachable,
+                            reason = "The collection mode guard lists precisely these builtin names."
+                        )]
                         _ => unreachable!("collection mode guard is exhaustive"),
                     };
                     match (arguments.first(), &work.input) {
@@ -3917,14 +3981,20 @@ pub(super) fn evaluate(
                 break;
             }
             let Some(continuation) = work.continuations.pop() else {
-                observations.results += 1;
+                observations.record_result();
                 if !emit(result, observations) {
                     return observations;
                 }
                 break;
             };
             let Ok(value) = result.as_ref() else {
-                unreachable!("error handled before continuation dispatch")
+                #[allow(
+                    clippy::unreachable,
+                    reason = "Error results leave this branch before continuation dispatch."
+                )]
+                {
+                    unreachable!("error handled before continuation dispatch")
+                }
             };
             let value = value.clone();
             match continuation {
@@ -4213,9 +4283,9 @@ pub(super) fn evaluate(
                         if observations.steps >= limits.steps {
                             return Err(resource("vm-steps"));
                         }
-                        observations.steps += 1;
+                        observations.record_step();
                         observations.call_stack_high_water =
-                            observations.call_stack_high_water.max(depth + 1);
+                            observations.call_stack_high_water.max(child_depth(depth));
                         Ok(())
                     };
                     if let Err(error) = bind_pattern(
@@ -4587,13 +4657,17 @@ pub(super) fn evaluate(
                     prefix,
                     environment,
                 } => {
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "Conditional continuations are scheduled only for an existing branch in this immutable table."
+                    )]
                     let node = if value.is_truthy() {
                         branches[next].1
-                    } else if let Some((condition, _)) = branches.get(next + 1) {
+                    } else if let Some((condition, _)) = branches.get(following_index(next)) {
                         work.continuations
                             .push(GeneratorContinuation::PathConditional {
                                 branches: Arc::clone(&branches),
-                                next: next + 1,
+                                next: following_index(next),
                                 alternative,
                                 input: input.clone(),
                                 origin: origin.clone(),
@@ -4692,9 +4766,9 @@ pub(super) fn evaluate(
                         if observations.steps >= limits.steps {
                             return Err(resource("vm-steps"));
                         }
-                        observations.steps += 1;
+                        observations.record_step();
                         observations.call_stack_high_water =
-                            observations.call_stack_high_water.max(depth + 1);
+                            observations.call_stack_high_water.max(child_depth(depth));
                         Ok(())
                     };
                     if let Err(error) = bind_pattern(
@@ -4829,9 +4903,9 @@ pub(super) fn evaluate(
                         if observations.steps >= limits.steps {
                             return Err(resource("vm-steps"));
                         }
-                        observations.steps += 1;
+                        observations.record_step();
                         observations.call_stack_high_water =
-                            observations.call_stack_high_water.max(depth + 1);
+                            observations.call_stack_high_water.max(child_depth(depth));
                         Ok(())
                     };
                     if let Err(error) = bind_pattern(
@@ -5296,9 +5370,9 @@ pub(super) fn evaluate(
                         if observations.steps >= limits.steps {
                             return Err(resource("vm-steps"));
                         }
-                        observations.steps += 1;
+                        observations.record_step();
                         observations.call_stack_high_water =
-                            observations.call_stack_high_water.max(depth + 1);
+                            observations.call_stack_high_water.max(child_depth(depth));
                         Ok(())
                     };
                     match bind_pattern(
@@ -5407,13 +5481,17 @@ pub(super) fn evaluate(
                     origin,
                     environment,
                 } => {
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "Conditional continuations are scheduled only for an existing branch in this immutable table."
+                    )]
                     let node = if value.is_truthy() {
                         branches[next].1
-                    } else if next + 1 < branches.len() {
-                        let condition = branches[next + 1].0;
+                    } else if following_index(next) < branches.len() {
+                        let condition = branches[following_index(next)].0;
                         work.continuations.push(GeneratorContinuation::Conditional {
                             branches,
-                            next: next + 1,
+                            next: following_index(next),
                             alternative,
                             input: input.clone(),
                             origin: origin.clone(),
@@ -5766,7 +5844,13 @@ pub(super) fn evaluate(
                             continue;
                         }
                     };
-                    pieces[slot] = Some(piece);
+                    #[allow(
+                        clippy::indexing_slicing,
+                        reason = "The slot is the segment index and pieces has exactly one entry per segment."
+                    )]
+                    {
+                        pieces[slot] = Some(piece);
+                    }
                     if let Some(next_result) = schedule_interpolation(
                         &segments,
                         next,
@@ -5836,7 +5920,12 @@ pub(super) fn evaluate(
                     };
                     *slot_value = Some(value);
                     if next < order.len() {
-                        let argument = order[next];
+                        let Some(&argument_node) =
+                            order.get(next).and_then(|&slot| arguments.get(slot))
+                        else {
+                            result = Err(invalid("missing builtin argument"));
+                            continue;
+                        };
                         work.continuations
                             .push(GeneratorContinuation::RegexArguments {
                                 name,
@@ -5851,7 +5940,7 @@ pub(super) fn evaluate(
                                 frames: Arc::clone(&frames),
                             });
                         pending.push(GeneratorTask::Eval(GeneratorWork {
-                            node: arguments[argument],
+                            node: argument_node,
                             input,
                             origin,
                             environment,
@@ -5889,7 +5978,8 @@ pub(super) fn evaluate(
                     mut bindings,
                     from_path,
                 } => {
-                    let Some(function) = bytecode.functions().get(symbol as usize) else {
+                    let Some(function) = bytecode.functions().get(crate::operand_index(symbol))
+                    else {
                         result = Err(invalid("user function missing after validation"));
                         continue;
                     };
@@ -5989,10 +6079,14 @@ pub(super) fn evaluate(
                         .get(next_value)
                         .is_some_and(|parameter| parameter.kind == ParameterKind::Value)
                     {
+                        let Some(&argument_node) = arguments.get(next_value) else {
+                            result = Err(invalid("missing path argument"));
+                            continue;
+                        };
                         let mut next_continuations = work.continuations;
                         let from_path = path_candidate_with_aliases(
                             bytecode,
-                            arguments[next_value],
+                            argument_node,
                             &next_continuations,
                         );
                         next_continuations.push(GeneratorContinuation::PathUserArgument {
@@ -6010,7 +6104,7 @@ pub(super) fn evaluate(
                         });
                         if from_path {
                             pending.push(GeneratorTask::PathEval(PathWork {
-                                node: arguments[next_value],
+                                node: argument_node,
                                 input,
                                 origin: input_origin.clone(),
                                 prefix,
@@ -6020,7 +6114,7 @@ pub(super) fn evaluate(
                             }));
                         } else {
                             pending.push(GeneratorTask::Eval(GeneratorWork {
-                                node: arguments[next_value],
+                                node: argument_node,
                                 input,
                                 origin: input_origin.clone(),
                                 environment: caller_environment,
@@ -6324,7 +6418,12 @@ pub(super) fn evaluate(
                     };
                     *slot_value = Some(value);
                     if next < order.len() {
-                        let argument = order[next];
+                        let Some(&argument_node) =
+                            order.get(next).and_then(|&slot| arguments.get(slot))
+                        else {
+                            result = Err(invalid("missing builtin argument"));
+                            continue;
+                        };
                         work.continuations
                             .push(GeneratorContinuation::BuiltinArguments {
                                 name,
@@ -6338,7 +6437,7 @@ pub(super) fn evaluate(
                                 frames: Arc::clone(&frames),
                             });
                         pending.push(GeneratorTask::Eval(GeneratorWork {
-                            node: arguments[argument],
+                            node: argument_node,
                             input,
                             origin,
                             environment,
@@ -6374,7 +6473,8 @@ pub(super) fn evaluate(
                     mut bindings,
                     input_origin,
                 } => {
-                    let Some(function) = bytecode.functions().get(symbol as usize) else {
+                    let Some(function) = bytecode.functions().get(crate::operand_index(symbol))
+                    else {
                         result = Err(invalid("user function missing after validation"));
                         continue;
                     };
@@ -6412,7 +6512,7 @@ pub(super) fn evaluate(
                     if let Some(next_result) = schedule_user_call(
                         symbol,
                         arguments,
-                        next + 1,
+                        following_index(next),
                         input,
                         input_origin,
                         caller_environment,

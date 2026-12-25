@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Repository campaign scripts preserve prerequisite and publication boundaries.
 
 #![cfg(unix)]

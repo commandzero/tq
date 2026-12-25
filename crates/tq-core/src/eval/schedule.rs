@@ -5,7 +5,7 @@ use super::managed_work::{
     UserFrame,
 };
 use super::origins::{LexicalEnvironment, OriginToken};
-use super::{UserFrames, invalid, iterate, resource, runtime, sql};
+use super::{UserFrames, following_index, invalid, iterate, resource, runtime, sql};
 use crate::ast::ParameterKind;
 use crate::bytecode::{InterpolationOperand, KeyOperand};
 use crate::{Bytecode, Object, Value, VmError, VmLimits};
@@ -88,10 +88,9 @@ pub(super) fn schedule_sql_call(
             None
         }
         "INDEX" => {
-            if !(1..=2).contains(&arguments.len()) {
+            let Some((&key, _)) = arguments.split_last().filter(|_| arguments.len() <= 2) else {
                 return Some(Err(invalid("INDEX expects one or two arguments")));
-            }
-            let key = *arguments.last().expect("INDEX arity was checked");
+            };
             let cursor =
                 (arguments.len() == 1).then(|| iterate::ContainerCursor::new(input.clone()));
             if cursor.as_ref().is_some_and(|cursor| !cursor.is_container()) {
@@ -122,6 +121,10 @@ pub(super) fn schedule_sql_call(
                     continuations: next_continuations,
                 });
             } else {
+                #[allow(
+                    clippy::indexing_slicing,
+                    reason = "INDEX accepts one or two arguments and only the two-argument form schedules this input."
+                )]
                 pending.push(GeneratorTask::Eval(GeneratorWork {
                     node: arguments[0],
                     input,
@@ -137,6 +140,10 @@ pub(super) fn schedule_sql_call(
             if !(2..=4).contains(&arguments.len()) {
                 return Some(Err(invalid("JOIN expects two to four arguments")));
             }
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "JOIN arity was checked above. The two-argument form uses key one and longer forms use key two."
+            )]
             let key = if arguments.len() == 2 {
                 arguments[1]
             } else {
@@ -158,6 +165,10 @@ pub(super) fn schedule_sql_call(
                 environment,
                 frames,
             });
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "JOIN arity was checked above. The two-argument form uses key one and longer forms use key two."
+            )]
             pending.push(GeneratorTask::Eval(GeneratorWork {
                 node: arguments[0],
                 input: index_input,
@@ -256,21 +267,27 @@ pub(super) fn schedule_user_call(
     call_limit: usize,
     pending: &mut Vec<GeneratorTask>,
 ) -> Option<Result<Value, VmError>> {
-    let Some(function) = bytecode.functions().get(symbol as usize) else {
+    let Some(function) = bytecode.functions().get(crate::operand_index(symbol)) else {
         return Some(Err(invalid("user function missing after validation")));
     };
     if arguments.len() != function.parameters.len() {
         return Some(Err(invalid("user function arity changed after validation")));
     }
     while let Some(parameter) = function.parameters.get(next) {
+        let Some(&argument) = arguments.get(next) else {
+            return Some(Err(invalid("missing user argument")));
+        };
         match parameter.kind {
             ParameterKind::Filter => {
-                filters[next] = Some(FilterArgument {
-                    node: arguments[next],
+                let Some(filter) = filters.get_mut(next) else {
+                    return Some(Err(invalid("missing filter slot")));
+                };
+                *filter = Some(FilterArgument {
+                    node: argument,
                     environment: Arc::clone(&caller_environment),
                     frames: Arc::clone(&caller_frames),
                 });
-                next += 1;
+                next = following_index(next);
             }
             ParameterKind::Value => {
                 continuations.push(GeneratorContinuation::UserArgument {
@@ -285,15 +302,7 @@ pub(super) fn schedule_user_call(
                     bindings,
                 });
                 pending.push(GeneratorTask::Eval(GeneratorWork {
-                    node: continuations
-                        .last()
-                        .and_then(|continuation| match continuation {
-                            GeneratorContinuation::UserArgument {
-                                arguments, next, ..
-                            } => arguments.get(*next).copied(),
-                            _ => None,
-                        })
-                        .expect("just-pushed user argument is structurally complete"),
+                    node: argument,
                     input,
                     origin: input_origin.clone(),
                     environment: caller_environment,
@@ -330,7 +339,7 @@ pub(super) fn schedule_user_call(
 )]
 pub(super) fn schedule_interpolation(
     segments: &Arc<[InterpolationOperand]>,
-    mut next: usize,
+    next: usize,
     mut pieces: Vec<Option<Arc<str>>>,
     input: Value,
     environment: Arc<LexicalEnvironment>,
@@ -340,14 +349,16 @@ pub(super) fn schedule_interpolation(
     output_limit: usize,
     pending: &mut Vec<GeneratorTask>,
 ) -> Option<Result<Value, VmError>> {
-    while next > 0 {
-        next -= 1;
-        match &segments[next] {
+    for (next, segment) in segments.iter().enumerate().take(next).rev() {
+        match segment {
             InterpolationOperand::Literal(index) => {
                 let Some(value) = bytecode.string(*index) else {
                     return Some(Err(invalid("string missing after validation")));
                 };
-                pieces[next] = Some(Arc::clone(value));
+                let Some(piece) = pieces.get_mut(next) else {
+                    return Some(Err(invalid("missing interpolation slot")));
+                };
+                *piece = Some(Arc::clone(value));
             }
             InterpolationOperand::Expression(node) => {
                 let node = *node;
@@ -394,7 +405,7 @@ pub(super) fn interpolation_pieces(
 ) -> Result<Vec<Option<Arc<str>>>, VmError> {
     let mut pieces = vec![None; segments.len()];
     let mut literal_bytes = 0_usize;
-    for (slot, segment) in segments.iter().enumerate() {
+    for (piece, segment) in pieces.iter_mut().zip(segments) {
         let InterpolationOperand::Literal(index) = segment else {
             continue;
         };
@@ -405,7 +416,7 @@ pub(super) fn interpolation_pieces(
             .checked_add(value.len())
             .filter(|bytes| *bytes <= output_limit)
             .ok_or_else(|| resource("output-bytes"))?;
-        pieces[slot] = Some(Arc::clone(value));
+        *piece = Some(Arc::clone(value));
     }
     Ok(pieces)
 }
@@ -429,5 +440,7 @@ pub(super) fn interpolation_remaining(
     pieces: &[Option<Arc<str>>],
     output_limit: usize,
 ) -> Result<usize, VmError> {
-    interpolation_capacity(pieces, output_limit).map(|used| output_limit - used)
+    output_limit
+        .checked_sub(interpolation_capacity(pieces, output_limit)?)
+        .ok_or_else(|| resource("output-bytes"))
 }

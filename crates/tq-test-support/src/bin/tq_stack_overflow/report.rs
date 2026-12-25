@@ -120,8 +120,8 @@ pub fn load_scenarios(directory: &Path) -> Result<Vec<ScenarioRecord>, ReportErr
         });
     }
     records.sort_by_key(|record| record.scenario.rank);
-    for (index, record) in records.iter().enumerate() {
-        let expected = u32::try_from(index + 1)
+    for (rank, record) in (1_usize..).zip(&records) {
+        let expected = u32::try_from(rank)
             .map_err(|_| ReportError::Invalid("scenario rank overflow".to_owned()))?;
         if record.scenario.rank != expected {
             return Err(ReportError::Invalid(format!(
@@ -164,7 +164,10 @@ pub fn validate_report(
         ));
     }
     let adapters = ["jq-json", "yq-json", "tq-json"];
-    let expected_rows = expected.len() * adapters.len();
+    let expected_rows = expected
+        .len()
+        .checked_mul(adapters.len())
+        .ok_or_else(|| ReportError::Invalid("scenario count overflow".into()))?;
     let incomplete = report.profile == "quick"
         && report.final_status == tq_test_support::benchmark::BenchmarkFinalStatus::Incomplete
         && report
@@ -208,8 +211,9 @@ pub fn validate_report(
         let scenario = scenarios
             .iter()
             .find(|record| record.scenario.id == row.case_id)
-            .expect("validated report case ID is present in scenarios");
-        let tool = adapter_tool(&row.adapter_id).expect("validated adapter ID has a tool");
+            .ok_or_else(|| ReportError::Invalid("unknown scenario".into()))?;
+        let tool = adapter_tool(&row.adapter_id)
+            .ok_or_else(|| ReportError::Invalid("unrecognized adapter".into()))?;
         let query = scenario.scenario.benchmark.query_for(tool);
         if row.command.last().map(String::as_str) != Some(query) {
             return Err(ReportError::Invalid(format!(
@@ -355,7 +359,7 @@ pub fn render_report_with_outputs(
         .map_err(|error| ReportError::Invalid(error.to_string()))?;
     fs::create_dir_all(report_dir)?;
 
-    let mut pending = Vec::with_capacity(scenarios.len() + 1);
+    let mut pending = Vec::new();
     let mut migrations = Vec::new();
     let mut page_paths = BTreeSet::from([report_dir.join("index.md")]);
     for record in scenarios {
@@ -398,8 +402,7 @@ pub fn render_report_with_outputs(
         } else {
             format!(
                 "---\ntype: Report\ntitle: {}\ndescription: \"Benchmark reproduction and measured results for Stack Overflow scenario {:02}.\"\ngenerated: {{ by: tq-stack-overflow, at: {} }}\n---\n\n{source}",
-                serde_json::to_string(&decode_html_entities(&record.scenario.source.title))
-                    .expect("title serializes"),
+                serde_json::Value::String(decode_html_entities(&record.scenario.source.title)),
                 record.scenario.rank,
                 report.environment.collected_at,
             )
@@ -425,10 +428,13 @@ pub fn render_report_with_outputs(
         Err(error) => return Err(error.into()),
     };
     for (legacy, normalized) in &migrations {
-        let old = legacy.file_name().expect("page filename").to_string_lossy();
+        let old = legacy
+            .file_name()
+            .ok_or_else(|| ReportError::Invalid("missing page filename".into()))?
+            .to_string_lossy();
         let new = normalized
             .file_name()
-            .expect("page filename")
+            .ok_or_else(|| ReportError::Invalid("missing page filename".into()))?
             .to_string_lossy();
         source = source.replace(&format!("(./{old})"), &format!("(./{new})"));
         source = source.replace(&format!("({old})"), &format!("({new})"));
@@ -488,8 +494,7 @@ fn scenario_preamble(record: &ScenarioRecord, repository_root: &Path) -> String 
         scenario.rank,
         scenario.benchmark.query,
         output_mode_name(scenario.benchmark.output_mode),
-        serde_json::to_string_pretty(&scenario.benchmark.input)
-            .expect("benchmark input is serializable"),
+        format_args!("{:#}", scenario.benchmark.input),
     );
     if let Some(yq) = &scenario.benchmark.yq {
         let _ = write!(output, "\nyq equivalent: `{}`\n\n{}\n", yq.query, yq.note);
@@ -546,7 +551,13 @@ fn replace_results_region(
         .split_inclusive('\n')
         .scan(0, |offset, line| {
             let current = *offset;
-            *offset += line.len();
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "The cumulative lengths of disjoint lines cannot exceed the source length."
+            )]
+            {
+                *offset += line.len();
+            }
             Some((current, line))
         })
         .filter_map(|(offset, line)| {
@@ -577,29 +588,33 @@ fn replace_results_region(
             "{} has results markers without a `## Results` heading",
             path.display()
         ))),
-        Some(_heading) if starts.len() != 1 || ends.len() != 1 => {
-            Err(ReportError::Invalid(format!(
-                "{} has an unmarked or malformed `## Results` section",
-                path.display()
-            )))
-        }
         Some(heading) => {
-            let start = starts[0];
-            let end = ends[0];
+            let ([start], [end]) = (starts.as_slice(), ends.as_slice()) else {
+                return Err(ReportError::Invalid(format!(
+                    "{} has an unmarked or malformed `## Results` section",
+                    path.display()
+                )));
+            };
+            let (start, end) = (*start, *end);
             if start <= heading || end <= start {
                 return Err(ReportError::Invalid(format!(
                     "{} has results markers before or out of order with its heading",
                     path.display()
                 )));
             }
-            let mut output = String::with_capacity(source.len() + generated.len());
-            output.push_str(&source[..start]);
+            let (prefix, rest) = source
+                .split_once(RESULTS_START_MARKER)
+                .ok_or_else(|| ReportError::Invalid("missing results start".into()))?;
+            let (_, suffix) = rest
+                .split_once(RESULTS_END_MARKER)
+                .ok_or_else(|| ReportError::Invalid("missing results end".into()))?;
+            let mut output = prefix.to_owned();
             output.push_str(RESULTS_START_MARKER);
             output.push('\n');
             output.push_str(generated.trim_end());
             output.push('\n');
             output.push_str(RESULTS_END_MARKER);
-            output.push_str(&source[end + RESULTS_END_MARKER.len()..]);
+            output.push_str(suffix);
             Ok(output)
         }
     }
@@ -617,10 +632,7 @@ fn render_scenario_results(
     case_id: &str,
     output_mode: OutputMode,
 ) -> String {
-    let rows = ["jq-json", "yq-json", "tq-json"]
-        .into_iter()
-        .map(|adapter| find_row(report, case_id, adapter))
-        .collect::<Vec<_>>();
+    let rows = ["jq-json", "yq-json", "tq-json"].map(|adapter| find_row(report, case_id, adapter));
     let mut output = campaign_metadata(report, false);
     let _ = writeln!(
         output,
@@ -631,7 +643,7 @@ fn render_scenario_results(
         "\n| Tool | Output | Status | Wall (ms) | Δ vs jq | Peak RSS (MiB, source) | RSS Δ vs jq | Samples |\n",
     );
     output.push_str("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |\n");
-    let jq = rows[0];
+    let [jq, _, _] = rows;
     for row in rows {
         let _ = writeln!(
             output,
@@ -688,14 +700,11 @@ fn render_index_results(report: &BenchmarkCampaignReport, scenarios: &[ScenarioR
         BenchmarkOutcome::ResourceLimit,
         BenchmarkOutcome::OomOrSignal,
     ] {
-        let counts = ["jq-json", "yq-json", "tq-json"]
-            .into_iter()
-            .map(|adapter| {
-                rows.iter()
-                    .filter(|row| row.adapter_id == adapter && row.outcome == outcome)
-                    .count()
-            })
-            .collect::<Vec<_>>();
+        let counts = ["jq-json", "yq-json", "tq-json"].map(|adapter| {
+            rows.iter()
+                .filter(|row| row.adapter_id == adapter && row.outcome == outcome)
+                .count()
+        });
         let _ = writeln!(
             output,
             "| {} | {} | {} | {} | {} |",
@@ -834,6 +843,10 @@ fn report_is_legacy_unverified(report: &BenchmarkCampaignReport) -> bool {
     })
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "validate_report checks all case and adapter pairs before rendering or publishing the table."
+)]
 fn find_row<'a>(
     report: &'a BenchmarkCampaignReport,
     case_id: &str,
@@ -945,6 +958,7 @@ fn wall_ms(row: &BenchmarkRow) -> String {
 
 #[allow(
     clippy::cast_precision_loss,
+    clippy::as_conversions,
     reason = "RSS is rendered as a human-readable MiB value"
 )]
 fn peak_rss(row: &BenchmarkRow) -> String {
@@ -1001,6 +1015,7 @@ fn wall_delta(candidate: &BenchmarkRow, baseline: &BenchmarkRow) -> String {
 
 #[allow(
     clippy::cast_precision_loss,
+    clippy::as_conversions,
     reason = "RSS deltas are informational report values"
 )]
 fn rss_delta(candidate: &BenchmarkRow, baseline: &BenchmarkRow) -> String {
@@ -1046,6 +1061,7 @@ fn aggregate_wall(
 
 #[allow(
     clippy::cast_precision_loss,
+    clippy::as_conversions,
     reason = "RSS aggregates are human-readable report values"
 )]
 fn aggregate_rss(
@@ -1073,6 +1089,11 @@ fn median_value(values: &[f64]) -> String {
     let mut values = values.to_vec();
     values.sort_by(f64::total_cmp);
     let middle = values.len() / 2;
+    #[allow(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "Empty samples returned above. For even lengths the midpoint is positive and both central elements exist."
+    )]
     let value = if values.len().is_multiple_of(2) {
         values[middle - 1].midpoint(values[middle])
     } else {
@@ -1090,13 +1111,7 @@ fn single_line(value: &str) -> String {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut output, byte| {
-            use std::fmt::Write as _;
-            write!(output, "{byte:02x}").expect("write digest");
-            output
-        })
+    tq_test_support::compatibility::encode_hex(&Sha256::digest(bytes))
 }
 
 /// Decodes the HTML entities used in the checked-in Stack Overflow titles.

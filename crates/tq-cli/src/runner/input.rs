@@ -275,6 +275,10 @@ where
                 line_number: document.line_number,
             }),
             NativeInputObservation::Failure(failure) => StructuredInput::Failure(failure),
+            #[allow(
+                clippy::unreachable,
+                reason = "This selection uses document representation."
+            )]
             NativeInputObservation::Event(_) => unreachable!("Document representation"),
         };
         if !emit(input)? {
@@ -332,6 +336,10 @@ fn native_source_documents(
                     message: failure.message,
                 });
             }
+            #[allow(
+                clippy::unreachable,
+                reason = "The document representation cannot emit structural events."
+            )]
             NativeInputObservation::Event(_) => unreachable!("Document representation"),
         }
     }
@@ -375,7 +383,7 @@ impl<R: Read> Read for LimitedReader<R> {
         let allowed = usize::try_from(self.remaining)
             .unwrap_or(usize::MAX)
             .min(buffer.len());
-        let count = self.reader.read(&mut buffer[..allowed])?;
+        let count = self.reader.read(buffer.split_at_mut(allowed).0)?;
         self.remaining = self
             .remaining
             .saturating_sub(u64::try_from(count).unwrap_or(u64::MAX));
@@ -565,6 +573,10 @@ fn produce_committed_remaining_reader<R: Read>(
                     })
                 }
                 StructuredInput::Failure(failure) => RemainingInputMessage::Failure(failure),
+                #[allow(
+                    clippy::unreachable,
+                    reason = "The native projection returns values or recoverable failures."
+                )]
                 _ => unreachable!("native projection supplies values and failures"),
             };
             // Wait for demand before decoding further. The pending request
@@ -595,6 +607,10 @@ fn produce_committed_remaining_reader<R: Read>(
                 }
                 continue;
             }
+            #[allow(
+                clippy::unreachable,
+                reason = "The document representation cannot emit structural events."
+            )]
             NativeInputObservation::Event(_) => unreachable!("Document representation"),
         };
         if !send_remaining(sender, keep_going) {
@@ -681,7 +697,7 @@ pub(super) fn load_inputs<R: Read>(
     for path in files {
         let (identity, bytes) = read_input_source(&mut *stdin, &path, options.limits.input_bytes)?;
         if options.raw_input {
-            raw_documents(&mut documents, identity, &bytes, false)?;
+            raw_documents(&mut documents, &identity, &bytes)?;
         } else {
             let format = selected_input_format(options, &path);
             let selected = format;
@@ -704,7 +720,13 @@ pub(super) fn load_inputs<R: Read>(
                         &identity,
                         &mut |input| {
                             let StructuredInput::Value(value) = input else {
-                                unreachable!("validated source");
+                                #[allow(
+                                    clippy::unreachable,
+                                    reason = "Only validated raw slurp values enter this collector."
+                                )]
+                                {
+                                    unreachable!("validated source");
+                                }
                             };
                             documents.push(tq_formats::Document {
                                 value,
@@ -761,15 +783,13 @@ fn load_raw_slurp<R: Read>(
             &source_bytes,
         )?;
     }
-    let mut documents = Vec::new();
-    raw_documents(
-        &mut documents,
-        identity.unwrap_or_else(|| "<stdin>".to_owned()),
-        &bytes,
-        true,
-    )?;
-    documents[0].line_number = line_number;
-    Ok(LoadedInputs::Documents(documents))
+    Ok(LoadedInputs::Documents(vec![tq_formats::Document {
+        value: Value::string(raw_input_text(&bytes)?),
+        identity: identity.unwrap_or_else(|| "<stdin>".to_owned()),
+        format: InputFormat::Auto,
+        index: 0,
+        line_number,
+    }]))
 }
 
 fn read_input_source<R: Read>(
@@ -811,6 +831,10 @@ fn decode_json_sequence_recoverable(
     identity: &str,
     options: &RunOptions,
 ) -> Result<(Vec<tq_formats::Document>, Vec<String>), RunError> {
+    #[allow(
+        clippy::expect_used,
+        reason = "JSON sequence is a concrete input format with a native adapter."
+    )]
     let selection = NativeFormat::from_input(InputFormat::JsonSequence)
         .expect("JSON sequence input is a native format")
         .select_input(
@@ -826,6 +850,10 @@ fn decode_json_sequence_recoverable(
             NativeInputObservation::Failure(failure) => {
                 diagnostics.push(format!("JsonSequence input rejected: {}", failure.message));
             }
+            #[allow(
+                clippy::unreachable,
+                reason = "The document representation cannot emit structural events."
+            )]
             NativeInputObservation::Event(_) => unreachable!("Document representation"),
         }
     }
@@ -902,28 +930,19 @@ pub(super) fn decode_options(options: &RunOptions, format: InputFormat) -> Decod
 
 fn raw_documents(
     documents: &mut Vec<tq_formats::Document>,
-    identity: String,
+    identity: &str,
     bytes: &[u8],
-    slurp: bool,
 ) -> Result<(), RunError> {
     let text = raw_input_text(bytes)?;
-    if slurp {
-        documents.push(tq_formats::Document {
-            value: Value::string(text),
-            identity,
-            format: InputFormat::Auto,
-            index: 0,
-            line_number: raw_line_number(bytes),
-        });
-        return Ok(());
-    }
     for (index, line) in text.lines().enumerate() {
         documents.push(tq_formats::Document {
             value: Value::string(line.trim_end_matches('\r')),
-            identity: identity.clone(),
+            identity: identity.to_owned(),
             format: InputFormat::Auto,
-            index: index as u64,
-            line_number: index as u64 + 1,
+            index: crate::byte_count(index),
+            line_number: crate::byte_count(index)
+                .checked_add(1)
+                .ok_or(RunError::Resource("line-number"))?,
         });
     }
     Ok(())

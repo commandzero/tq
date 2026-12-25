@@ -59,7 +59,10 @@ impl<R: BufRead> DelimitedInput<R> {
             return Ok(None);
         };
         let fields = row.fields;
-        let header = self.header.as_ref().expect("header was established");
+        let header = self
+            .header
+            .as_ref()
+            .ok_or_else(|| self.profile_error("missing row header"))?;
         if fields.len() > header.len() {
             return Err(self.profile_error("row has more fields than its header"));
         }

@@ -394,8 +394,9 @@ impl Read for CancellationReader<'_> {
             .len()
             .min(self.bytes.len())
             .min(self.bytes_until_check);
-        output[..length].copy_from_slice(&self.bytes[..length]);
-        self.bytes = &self.bytes[length..];
+        let (part, rest) = self.bytes.split_at(length);
+        output.split_at_mut(length).0.copy_from_slice(part);
+        self.bytes = rest;
         self.bytes_until_check = self.bytes_until_check.saturating_sub(length);
         Ok(length)
     }
@@ -442,12 +443,20 @@ fn translate_json_position(message: &str, source: BatchSource) -> String {
     let (line, column) = if line == 1 {
         (
             source.line,
-            source
-                .column
-                .saturating_add(column.saturating_sub(source.synthetic_prefix_bytes + 1)),
+            source.column.saturating_add(
+                column
+                    .saturating_sub(source.synthetic_prefix_bytes)
+                    .saturating_sub(1),
+            ),
         )
     } else {
-        (source.line.saturating_add(line - 1), column)
+        (
+            source.line.saturating_add(match line.checked_sub(1) {
+                Some(offset) => offset,
+                None => return message.to_owned(),
+            }),
+            column,
+        )
     };
     let prefix =
         if let Some((head, local_byte)) = prefix.rsplit_once(" at byte ") {
@@ -654,7 +663,10 @@ impl<'a, R: BufRead> Framer<'a, R> {
             let position = self.position();
             self.capture = Some(Vec::new());
             self.scan_value(depth)?;
-            let value = self.capture.take().expect("target capture is active");
+            let value = self
+                .capture
+                .take()
+                .ok_or_else(|| parse_error("missing target capture"))?;
             let (wrapper, synthetic_prefix_bytes) = wrap_selected_value(prefix, value);
             return submit(
                 None,
@@ -683,7 +695,10 @@ impl<'a, R: BufRead> Framer<'a, R> {
         loop {
             self.capture = Some(batch);
             self.scan_raw_array_element()?;
-            batch = self.capture.take().expect("element capture is active");
+            batch = self
+                .capture
+                .take()
+                .ok_or_else(|| parse_error("missing element capture"))?;
             count = count.saturating_add(1);
             let ended = self.peek()? == Some(b']');
             let flush = count >= parallel.batch_values.max(1)
@@ -711,7 +726,10 @@ impl<'a, R: BufRead> Framer<'a, R> {
                 self.capture = Some(batch);
                 self.expect(b',')?;
                 self.skip_ws()?;
-                batch = self.capture.take().expect("batch capture is active");
+                batch = self
+                    .capture
+                    .take()
+                    .ok_or_else(|| parse_error("missing batch capture"))?;
             }
         }
         Ok(())
@@ -737,10 +755,15 @@ impl<'a, R: BufRead> Framer<'a, R> {
                 return Err(parse_error("EOF while framing an array element"));
             }
             let mut used = 0usize;
-            while used < available.len() {
-                let byte = available[used];
+            while let Some(&byte) = available.get(used) {
                 if in_string {
-                    used += 1;
+                    #[allow(
+                        clippy::arithmetic_side_effects,
+                        reason = "An available byte was just matched at used, below the allocated slice length."
+                    )]
+                    {
+                        used += 1;
+                    }
                     if escaped {
                         escaped = false;
                     } else if byte == b'\\' {
@@ -759,7 +782,13 @@ impl<'a, R: BufRead> Framer<'a, R> {
                     }
                     return Ok(());
                 }
-                used += 1;
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "An available byte was just matched at used, below the allocated slice length."
+                )]
+                {
+                    used += 1;
+                }
                 if !byte.is_ascii_whitespace() {
                     saw_value_byte = true;
                 }
@@ -867,7 +896,10 @@ impl<'a, R: BufRead> Framer<'a, R> {
         let prior = self.capture.take();
         self.capture = Some(Vec::new());
         self.scan_string()?;
-        let bytes = self.capture.take().expect("string capture is active");
+        let bytes = self
+            .capture
+            .take()
+            .ok_or_else(|| parse_error("missing string capture"))?;
         self.capture = prior;
         let value = parse_json_fragment(
             &bytes,
@@ -917,7 +949,10 @@ impl<'a, R: BufRead> Framer<'a, R> {
                     }
                     self.consume_slice(1)?;
                     if validate_token {
-                        let bytes = self.capture.take().expect("string capture is active");
+                        let bytes = self
+                            .capture
+                            .take()
+                            .ok_or_else(|| parse_error("missing string capture"))?;
                         parse_json_fragment(
                             &bytes,
                             self.options.maximum_depth,
@@ -983,14 +1018,16 @@ impl<'a, R: BufRead> Framer<'a, R> {
                 break;
             }
             token_bytes = token_bytes.saturating_add(1);
-            if prefix_len < prefix.len() {
-                prefix[prefix_len] = byte;
-                prefix_len += 1;
+            if let Some(slot) = prefix.get_mut(prefix_len) {
+                *slot = byte;
+                prefix_len = prefix_len
+                    .checked_add(1)
+                    .ok_or(FormatError::Resource("token-bytes"))?;
             }
             self.consume_slice(1)?;
 
             if token_bytes >= prefix.len()
-                && !is_exempt_word(&prefix[..prefix_len], token_bytes)
+                && !is_exempt_word(prefix.split_at(prefix_len).0, token_bytes)
                 && token_bytes > self.options.maximum_token_bytes
             {
                 return Err(resource_error("token-bytes"));
@@ -999,13 +1036,16 @@ impl<'a, R: BufRead> Framer<'a, R> {
         if token_bytes == 0 {
             return Err(parse_error("expected value"));
         }
-        if !is_exempt_word(&prefix[..prefix_len], token_bytes)
+        if !is_exempt_word(prefix.split_at(prefix_len).0, token_bytes)
             && token_bytes > self.options.maximum_token_bytes
         {
             return Err(resource_error("token-bytes"));
         }
         if validate_token {
-            let bytes = self.capture.take().expect("scalar capture is active");
+            let bytes = self
+                .capture
+                .take()
+                .ok_or_else(|| parse_error("missing scalar capture"))?;
             parse_json_fragment(
                 &bytes,
                 self.options.maximum_depth,
@@ -1071,9 +1111,9 @@ impl<'a, R: BufRead> Framer<'a, R> {
             if capture.len().saturating_add(length) > self.capture_limit {
                 return Err(resource_error("parallel-decode-in-flight-bytes"));
             }
-            capture.extend_from_slice(&available[..length]);
+            capture.extend_from_slice(available.split_at(length).0);
         }
-        let consumed = &available[..length];
+        let consumed = available.split_at(length).0;
         let mut newline_count = 0usize;
         let mut last_newline = None;
         for index in memchr::memchr_iter(b'\n', consumed) {

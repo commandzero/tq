@@ -31,6 +31,10 @@ pub(super) fn poll_delay(delay: Duration) {
         if delay.is_zero() {
             return;
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "The polling delay is capped to a short interval by this supervisor before sleep."
+        )]
         let deadline = Instant::now()
             .checked_add(delay)
             .expect("bounded polling delay fits monotonic clock");
@@ -84,6 +88,10 @@ impl NativeChild {
 
     fn new_with_group(child: Child, shared_group: Option<Pid>) -> Self {
         // All supported kernels use signed positive process identifiers.
+        #[allow(
+            clippy::expect_used,
+            reason = "Child::id on Unix is a positive pid_t returned by spawn."
+        )]
         let pid = Pid::from_raw(i32::try_from(child.id()).expect("native child PID fits i32"));
         Self {
             child: Some(child),
@@ -101,6 +109,10 @@ impl NativeChild {
     }
 
     pub(super) fn id(&self) -> u32 {
+        #[allow(
+            clippy::expect_used,
+            reason = "The stored pid_t was obtained from the positive child ID."
+        )]
         u32::try_from(self.pid.as_raw()).expect("positive child PID")
     }
 
@@ -153,7 +165,9 @@ impl NativeChild {
         if self.child.is_none() || self.termination_requested {
             return Ok(());
         }
-        let deadline = Instant::now() + CLEANUP_TIMEOUT;
+        let deadline = Instant::now()
+            .checked_add(CLEANUP_TIMEOUT)
+            .ok_or_else(|| io::Error::other("cleanup deadline overflow"))?;
         loop {
             let signal_result = if self.group_ownership == ProcessGroupOwnership::Dedicated {
                 killpg(self.process_group, Signal::SIGKILL)
@@ -256,7 +270,12 @@ impl NativeChild {
     where
         F: FnMut(&mut Child) -> io::Result<Option<ResUse>>,
     {
-        self.reap_until_deadline_at(Instant::now() + CLEANUP_TIMEOUT, &mut try_wait4)
+        self.reap_until_deadline_at(
+            Instant::now()
+                .checked_add(CLEANUP_TIMEOUT)
+                .ok_or_else(|| io::Error::other("cleanup deadline overflow"))?,
+            &mut try_wait4,
+        )
     }
 
     fn reap_until_deadline_at<F>(
@@ -308,7 +327,11 @@ impl NativeChild {
 
     #[cfg(test)]
     fn finish_with_injected_cleanup_failure(&mut self) -> io::Result<ResUse> {
-        assert!(self.exited, "injected cleanup test requires observed exit");
+        if !self.exited {
+            return Err(io::Error::other(
+                "injected cleanup test requires observed exit",
+            ));
+        }
         self.finish_after_cleanup(|_| Err(io::Error::other("injected cleanup failure")))
     }
 
@@ -333,7 +356,9 @@ impl NativeChild {
                 // diagnostic but continue to the one consuming reap below.
                 termination_error = Some(error);
             }
-            let deadline = Instant::now() + CLEANUP_TIMEOUT;
+            let deadline = Instant::now()
+                .checked_add(CLEANUP_TIMEOUT)
+                .ok_or_else(|| io::Error::other("cleanup deadline overflow"))?;
             loop {
                 match self.observe_exit() {
                     Ok(true) => break,
@@ -413,7 +438,9 @@ impl NativeChild {
 
     #[cfg(target_os = "macos")]
     fn ensure_macos_group_cleanup(&mut self) -> io::Result<()> {
-        let deadline = Instant::now() + CLEANUP_TIMEOUT;
+        let deadline = Instant::now()
+            .checked_add(CLEANUP_TIMEOUT)
+            .ok_or_else(|| io::Error::other("cleanup deadline overflow"))?;
         loop {
             match self.live_group_members() {
                 Ok(live_members) if live_members.is_empty() => {
@@ -499,7 +526,7 @@ impl NativeChild {
 }
 
 fn signal_error(pid: Pid, error: Errno) -> io::Error {
-    let source = io::Error::from_raw_os_error(error as i32);
+    let source = io::Error::from(error);
     io::Error::new(
         source.kind(),
         format!("killpg(SIGKILL, pgid={}) failed: {source}", pid.as_raw()),
@@ -568,7 +595,7 @@ mod tests {
     }
 
     fn wait_for_exit(owner: &mut NativeChild) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
         while !owner.observe_exit().expect("observe fixture exit") {
             assert!(
                 Instant::now() < deadline,
@@ -591,7 +618,7 @@ mod tests {
     }
 
     fn wait_until_gone(pid: u32) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
         while !process_is_gone(pid) {
             assert!(Instant::now() < deadline, "process {pid} remained alive");
             thread::sleep(Duration::from_millis(10));
@@ -782,7 +809,7 @@ mod tests {
             owner
                 .live_group_members()
                 .expect("inspect reserved process group"),
-            [] as [u32; 0]
+            <[u32; 0]>::default()
         );
         owner.finish().expect("resource-aware reap");
     }

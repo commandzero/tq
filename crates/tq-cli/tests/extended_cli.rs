@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Executable jq-shaped CLI baselines: argv, input sources, output bytes,
 //! diagnostics, and exit status are all observable.
 
@@ -71,7 +73,7 @@ fn label_break_stops_upstream_iteration_after_the_first_result() {
     );
     assert_eq!(output.code, 0);
     assert_eq!(output.stdout, b"1\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -103,14 +105,14 @@ fn try_only_catches_an_explicitly_grouped_pipeline() {
     );
     assert_eq!(caught.code, 0);
     assert_eq!(caught.stdout, b"\"x\"\n");
-    assert_eq!(caught.stderr, [] as [u8; 0]);
+    assert_eq!(caught.stderr, <[u8; 0]>::default());
 
     let uncaught = tq(
         &["-ijson", "-ojson", "-c", "try .[] | error(\"x\")"],
         b"[1,2]",
     );
     assert_eq!(uncaught.code, 5);
-    assert_eq!(uncaught.stdout, [] as [u8; 0]);
+    assert_eq!(uncaught.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&uncaught.stderr).contains("runtime error: x"));
 }
 
@@ -146,7 +148,7 @@ fn recursive_builtins_and_labels_cover_batch_and_streaming_routes() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(output.stdout, expected.as_bytes());
-        assert_eq!(output.stderr, [] as [u8; 0]);
+        assert_eq!(output.stderr, <[u8; 0]>::default());
     }
 
     let deep = format!("{}0{}", "[".repeat(64), "]".repeat(64));
@@ -170,7 +172,7 @@ fn recursive_builtins_and_labels_cover_batch_and_streaming_routes() {
     let projected = tq(&["-ijson", "-ojson", "-c", "--stream", "recurse"], b"1");
     assert_eq!(projected.code, 0);
     assert_eq!(projected.stdout, b"[[],1]\n[]\n1\n");
-    assert_eq!(projected.stderr, [] as [u8; 0]);
+    assert_eq!(projected.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -190,7 +192,7 @@ fn process_cli_admits_environment_while_library_policy_stays_explicit() {
     );
     assert_eq!(output.code, 0);
     assert_eq!(output.stdout, format!("\"{SENTINEL}\"\n").as_bytes());
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -210,7 +212,7 @@ fn input_line_number_is_input_context_while_ambient_platform_data_remains_denied
         if query == "input_line_number" {
             assert_eq!(result.unwrap(), tq_cli::ExitStatus::Success);
             assert_eq!(stdout, b"1\n");
-            assert_eq!(stderr, [] as [u8; 0]);
+            assert_eq!(stderr, <[u8; 0]>::default());
         } else {
             let status = match result {
                 Ok(status) => status,
@@ -238,14 +240,14 @@ fn regex_and_date_failures_keep_distinct_cli_experiences() {
     );
     assert_eq!(supported.code, 0);
     assert_eq!(supported.stdout, b"true\n");
-    assert_eq!(supported.stderr, [] as [u8; 0]);
+    assert_eq!(supported.stderr, <[u8; 0]>::default());
 
     let range = tq(
         &["--output-format", "json", "-c", "todateiso8601"],
         b"253402300800\n",
     );
     assert_eq!(range.code, 5);
-    assert_eq!(range.stdout, [] as [u8; 0]);
+    assert_eq!(range.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&range.stderr).contains("numeric range error"));
 }
 
@@ -258,16 +260,16 @@ fn short_clusters_sort_ascii_indent_and_raw_zero_have_stable_bytes() {
         br#"{"a":1,"z":"\u00b5"}
 "#
     );
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 
     let output = tq(&["-n", "--raw-output0", r#""a","b""#], b"");
     assert_eq!(output.code, 0);
     assert_eq!(output.stdout, b"a\0b\0");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 
     let output = tq(&["-n", "--raw-output0", r#""\u0000""#], b"");
     assert_eq!(output.code, 5);
-    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(output.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&output.stderr).contains("NUL"));
 }
 
@@ -289,7 +291,7 @@ fn indentation_and_monochrome_controls_have_stable_output_bytes() {
         output.stdout,
         b"{\n    \"a\": {\n        \"b\": 1\n    }\n}\n"
     );
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 
     let output = tq(
         &["--output-format", "json", "-n", "--tab", r"{a:{b:1}}"],
@@ -297,12 +299,12 @@ fn indentation_and_monochrome_controls_have_stable_output_bytes() {
     );
     assert_eq!(output.code, 0);
     assert_eq!(output.stdout, b"{\n\t\"a\": {\n\t\t\"b\": 1\n\t}\n}\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 
     let output = tq(&["--output-format", "json", "-nCM", "1"], b"");
     assert_eq!(output.code, 0);
     assert_eq!(output.stdout, b"1\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -397,11 +399,11 @@ fn yaml_multi_file_and_invalid_combinations_preserve_channels_and_status() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"1\n---\n2\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 
     let output = tq(&["--output-format", "toon", "-a", "."], b"null");
     assert_eq!(output.code, 2);
-    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(output.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&output.stderr).contains("incompatible"));
 }
 
@@ -426,7 +428,7 @@ fn yaml_extension_selects_yaml_input_and_short_formats_emit_block_yaml() {
         output.stdout,
         b"name: Ada\nmetadata:\n  active: true\nitems:\n  - one\n  - two\n"
     );
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 
     let output = tq(
         &[
@@ -441,7 +443,7 @@ fn yaml_extension_selects_yaml_input_and_short_formats_emit_block_yaml() {
     );
     assert_eq!(output.code, 0);
     assert_eq!(output.stdout, b"\"Ada\"\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -457,7 +459,7 @@ fn json_lines_aliases_preserve_records_blank_lines_and_final_eof() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"{\"n\":9007199254740993}\ntrue\n[1,2]\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -682,7 +684,7 @@ fn malformed_json_does_not_publish_a_partial_toon_record() {
     );
 
     assert_eq!(output.code, 5);
-    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(output.stdout, <[u8; 0]>::default());
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("Json input rejected"),
         "{}",
@@ -732,7 +734,7 @@ fn json_lines_line_limit_is_a_resource_error_without_record_disclosure() {
         b"{\"secret\":123}\n",
     );
     assert_eq!(output.code, 5);
-    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(output.stdout, <[u8; 0]>::default());
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("line-bytes"));
     assert!(error.contains("line 1"));
@@ -746,7 +748,7 @@ fn json_lines_token_limits_apply_to_document_event_and_subtree_plans() {
         b"{\"id\":12345}\n",
     );
     assert_eq!(document.code, 5);
-    assert_eq!(document.stdout, [] as [u8; 0]);
+    assert_eq!(document.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&document.stderr).contains("token-bytes"));
 
     let streamed = tq(
@@ -762,7 +764,7 @@ fn json_lines_token_limits_apply_to_document_event_and_subtree_plans() {
         b"12345\n",
     );
     assert_eq!(streamed.code, 5);
-    assert_eq!(streamed.stdout, [] as [u8; 0]);
+    assert_eq!(streamed.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&streamed.stderr).contains("token-bytes"));
 
     let event = tq(
@@ -776,7 +778,7 @@ fn json_lines_token_limits_apply_to_document_event_and_subtree_plans() {
         b"{\"v\":[12345]}\n",
     );
     assert_eq!(event.code, 5);
-    assert_eq!(event.stdout, [] as [u8; 0]);
+    assert_eq!(event.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&event.stderr).contains("token-bytes"));
 
     let subtree = tq(
@@ -790,7 +792,7 @@ fn json_lines_token_limits_apply_to_document_event_and_subtree_plans() {
         b"{\"i\":[{\"a\":true,\"v\":12345}]}\n",
     );
     assert_eq!(subtree.code, 5);
-    assert_eq!(subtree.stdout, [] as [u8; 0]);
+    assert_eq!(subtree.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&subtree.stderr).contains("token-bytes"));
 }
 
@@ -811,7 +813,7 @@ fn json_lines_automatic_subtree_resets_between_records() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"1\n3\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -820,18 +822,18 @@ fn proxy_on_error_preserves_rejected_stdin_and_valid_transformations() {
     let proxied = tq(&["-ex", "-ijson"], invalid);
     assert_eq!(proxied.code, 0);
     assert_eq!(proxied.stdout, invalid);
-    assert_eq!(proxied.stderr, [] as [u8; 0]);
+    assert_eq!(proxied.stderr, <[u8; 0]>::default());
 
     let invalid_auto = b"\xffunrecognized\n";
     let auto = tq(&["-x"], invalid_auto);
     assert_eq!(auto.code, 0);
     assert_eq!(auto.stdout, invalid_auto);
-    assert_eq!(auto.stderr, [] as [u8; 0]);
+    assert_eq!(auto.stderr, <[u8; 0]>::default());
 
     let transformed = tq(&["-x", "-ijson", "-ojsonl", ".value"], b"{\"value\":7}\n");
     assert_eq!(transformed.code, 0);
     assert_eq!(transformed.stdout, b"7\n");
-    assert_eq!(transformed.stderr, [] as [u8; 0]);
+    assert_eq!(transformed.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -840,17 +842,17 @@ fn proxy_on_error_is_source_atomic_for_late_json_lines_failures() {
     let output = tq(&["-x", "-ijsonl", "-ojsonl", ".id"], input);
     assert_eq!(output.code, 0);
     assert_eq!(output.stdout, input);
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 
     let streamed = tq(&["-x", "--stream", "-ijsonl"], input);
     assert_eq!(streamed.code, 0);
     assert_eq!(streamed.stdout, input);
-    assert_eq!(streamed.stderr, [] as [u8; 0]);
+    assert_eq!(streamed.stderr, <[u8; 0]>::default());
 
     let slurped = tq(&["-x", "-s", "-ijsonl"], input);
     assert_eq!(slurped.code, 0);
     assert_eq!(slurped.stdout, input);
-    assert_eq!(slurped.stderr, [] as [u8; 0]);
+    assert_eq!(slurped.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -877,7 +879,7 @@ fn proxy_on_error_preserves_file_order_and_only_proxies_rejected_sources() {
     );
     assert_eq!(output.code, 0);
     assert_eq!(output.stdout, b"1\nnot-json\n3\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -902,7 +904,7 @@ fn proxy_on_error_preserves_unframed_toon_cardinality() {
         b"",
     );
     assert_eq!(mixed.code, 5);
-    assert_eq!(mixed.stdout, [] as [u8; 0]);
+    assert_eq!(mixed.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&mixed.stderr).contains("multiple"));
 
     let proxied = tq(
@@ -925,17 +927,17 @@ fn proxy_on_error_preserves_unframed_toon_cardinality() {
 fn proxy_on_error_does_not_mask_resource_or_runtime_errors() {
     let resource = tq(&["-x", "-ijson", "--max-input-bytes", "3"], b"null");
     assert_eq!(resource.code, 5);
-    assert_eq!(resource.stdout, [] as [u8; 0]);
+    assert_eq!(resource.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&resource.stderr).contains("input-bytes"));
 
     let output_limit = tq(&["-x", "-ijson", "--max-output-bytes", "3"], b"invalid");
     assert_eq!(output_limit.code, 5);
-    assert_eq!(output_limit.stdout, [] as [u8; 0]);
+    assert_eq!(output_limit.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&output_limit.stderr).contains("output-bytes"));
 
     let runtime = tq(&["-x", "-ijson", "error(\"boom\")"], b"null\n");
     assert_ne!(runtime.code, 0);
-    assert_eq!(runtime.stdout, [] as [u8; 0]);
+    assert_eq!(runtime.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&runtime.stderr).contains("boom"));
 }
 
@@ -955,7 +957,7 @@ fn proxy_auto_json_preserves_decoder_resource_limits() {
     ] {
         let output = tq(&arguments, input);
         assert_eq!(output.code, 5);
-        assert_eq!(output.stdout, [] as [u8; 0]);
+        assert_eq!(output.stdout, <[u8; 0]>::default());
         assert!(String::from_utf8_lossy(&output.stderr).contains(resource));
     }
     let admitted = tq(
@@ -972,7 +974,7 @@ fn proxy_auto_json_preserves_decoder_resource_limits() {
     );
     assert_eq!(admitted.code, 0);
     assert_eq!(admitted.stdout, b"[123]\n");
-    assert_eq!(admitted.stderr, [] as [u8; 0]);
+    assert_eq!(admitted.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -988,7 +990,7 @@ fn delimited_input_line_number_follows_physical_rows() {
     );
     assert_eq!(output.code, 0);
     assert_eq!(output.stdout, b"[2,4]\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -996,8 +998,8 @@ fn generated_help_and_build_configuration_are_stdout_only() {
     for arguments in [&["--help"][..], &["--build-configuration"][..]] {
         let output = tq(arguments, b"");
         assert_eq!(output.code, 0);
-        assert_ne!(output.stdout, [] as [u8; 0]);
-        assert_eq!(output.stderr, [] as [u8; 0]);
+        assert_ne!(output.stdout, <[u8; 0]>::default());
+        assert_eq!(output.stderr, <[u8; 0]>::default());
     }
     let help = tq(&["--help"], b"");
     let help = String::from_utf8(help.stdout).unwrap();
@@ -1022,7 +1024,7 @@ fn run_tests_executes_stdin_test_files_and_reports_failures() {
         String::from_utf8_lossy(&passing.stderr)
     );
     assert!(String::from_utf8_lossy(&passing.stdout).contains("1 of 1 tests passed"));
-    assert_eq!(passing.stderr, [] as [u8; 0]);
+    assert_eq!(passing.stderr, <[u8; 0]>::default());
 
     let failing = tq(&["--run-tests"], b".\nnull\n1\n\n");
     assert_eq!(failing.code, 1);
@@ -1119,8 +1121,8 @@ fn embedded_run_tests_rejects_file_paths_but_accepts_injected_stdin() {
         error.to_string(),
         "incompatible options: run-tests file access is disabled for embedded execution"
     );
-    assert_eq!(stdout, [] as [u8; 0]);
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stdout, <[u8; 0]>::default());
+    assert_eq!(stderr, <[u8; 0]>::default());
 
     let command = tq_cli::parse_args(["--run-tests"]).expect("run-tests stdin arguments parse");
     let mut input = b".\nnull\nnull\n\n".as_slice();
@@ -1128,7 +1130,7 @@ fn embedded_run_tests_rejects_file_paths_but_accepts_injected_stdin() {
         .expect("embedded run-tests stdin remains available");
     assert_eq!(status, tq_cli::ExitStatus::Success);
     assert!(String::from_utf8_lossy(&stdout).contains("1 of 1 tests passed"));
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1230,7 +1232,7 @@ fn argument_free_invocation_uses_identity_filter_over_stdin() {
     let output = tq(&[], b"name: Ada\nactive: true\n");
     assert_eq!(output.code, 0);
     assert_eq!(output.stdout, b"name: Ada\nactive: true\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1245,12 +1247,12 @@ fn color_binary_encoding_and_argument_file_limits_are_classified() {
 
     let output = tq(&["-R", "."], &[0xff]);
     assert_eq!(output.code, 5);
-    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(output.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&output.stderr).contains("UTF-8"));
 
     let output = tq(&["-n", "--argjson", "value", "1 2", "$value"], b"");
     assert_eq!(output.code, 2);
-    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(output.stdout, <[u8; 0]>::default());
     assert!(String::from_utf8_lossy(&output.stderr).contains("one valid JSON value"));
 
     let directory = tempdir().unwrap();
@@ -1295,7 +1297,7 @@ fn sort_by_accepts_a_comma_generator_as_one_argument() {
         br#"[{"a":1,"b":1},{"a":1,"b":2}]
 "#
     );
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[cfg(unix)]
@@ -1331,5 +1333,5 @@ fn ordered_files_preserve_a_complete_frame_before_a_closed_downstream_pipe() {
     drop(stdout);
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }

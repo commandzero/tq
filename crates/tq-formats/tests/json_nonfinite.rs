@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! jq-compatible non-finite numbers at the public JSON format boundary.
 
 use tq_core::{SourceId, Value};

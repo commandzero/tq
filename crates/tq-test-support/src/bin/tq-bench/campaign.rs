@@ -44,9 +44,17 @@ impl Campaign<'_> {
         {
             let status = self.report.final_status;
             self.report.final_status = BenchmarkFinalStatus::Incomplete;
-            self.report.execution.as_mut().expect("execution").complete = false;
+            self.report
+                .execution
+                .as_mut()
+                .ok_or("missing execution metadata")?
+                .complete = false;
             let result = write_report(self.output, &self.report);
-            self.report.execution.as_mut().expect("execution").complete = true;
+            self.report
+                .execution
+                .as_mut()
+                .ok_or("missing execution metadata")?
+                .complete = true;
             self.report.final_status = status;
             result
         } else {
@@ -57,17 +65,13 @@ impl Campaign<'_> {
     fn interrupt(&mut self, context: &str, reason: impl std::fmt::Display) -> Result<(), Error> {
         let mut detail = format!("{context}: {reason}");
         if detail.len() > 2048 {
-            let mut end = 2048;
-            while !detail.is_char_boundary(end) {
-                end -= 1;
-            }
-            detail.truncate(end);
+            detail.truncate(detail.floor_char_boundary(2048));
         }
         eprintln!("tq-bench: {detail}");
         self.report
             .execution
             .as_mut()
-            .expect("execution metadata")
+            .ok_or("missing execution metadata")?
             .interruptions
             .push(detail);
         self.checkpoint()
@@ -114,7 +118,7 @@ pub(super) fn initial_report(
     prepared: &PreparedCampaign,
     tools: &BTreeMap<BenchmarkTool, ToolIdentity>,
     planned_rows: usize,
-) -> BenchmarkCampaignReport {
+) -> Result<BenchmarkCampaignReport, Error> {
     let corpus = prepared
         .datasets
         .iter()
@@ -124,8 +128,8 @@ pub(super) fn initial_report(
                 .iter()
                 .map(|(format, (_, artifact))| corpus_identity(dataset, format, artifact))
         })
-        .collect();
-    BenchmarkCampaignReport {
+        .collect::<Result<_, _>>()?;
+    Ok(BenchmarkCampaignReport {
         schema_version: 1,
         campaign_id: jiff::Timestamp::now().to_string(),
         suite: options.suite.clone(),
@@ -157,7 +161,7 @@ pub(super) fn initial_report(
             complete: false,
             interruptions: Vec::new(),
         }),
-    }
+    })
 }
 
 fn configure_case(case: &mut BenchmarkCase, options: &Options) {
@@ -197,7 +201,7 @@ pub(super) fn execute(
     if planned.is_empty() {
         return Err("selected benchmark plan has no rows".into());
     }
-    let report = initial_report(options, prepared, tools, planned.len());
+    let report = initial_report(options, prepared, tools, planned.len())?;
     let mut campaign = Campaign {
         report,
         output: &options.output,
@@ -258,7 +262,7 @@ pub(super) fn execute(
         .report
         .execution
         .as_mut()
-        .expect("execution metadata");
+        .ok_or("missing execution metadata")?;
     execution.complete =
         execution.interruptions.is_empty() && campaign.report.cases.len() == planned.len();
     if execution.complete {
@@ -349,7 +353,7 @@ fn run_case(
                 .formats
                 .get(format_name(adapter.input_format))
                 .ok_or("missing prepared representation")?;
-            let corpus = corpus_identity(dataset, format_name(adapter.input_format), &identity.1);
+            let corpus = corpus_identity(dataset, format_name(adapter.input_format), &identity.1)?;
             let invocation = invocation(
                 case,
                 adapter,

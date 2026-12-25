@@ -140,7 +140,13 @@ pub(super) fn replace_or_create_bounded(
                     charge()?;
                     values.push(Value::Null);
                 }
-                values[index] = rebuilt;
+                #[allow(
+                    clippy::indexing_slicing,
+                    reason = "target is the checked index plus one and the vector was just extended to at least target."
+                )]
+                {
+                    values[index] = rebuilt;
+                }
                 Value::array(values)
             }
         };
@@ -229,6 +235,10 @@ pub(super) fn delete_path_bounded(
     }
 
     // Every non-empty path has one ancestor frame at this point.
+    #[allow(
+        clippy::expect_used,
+        reason = "Empty paths return earlier and every component pushes an ancestor."
+    )]
     let (parent, last_component) = ancestors
         .pop()
         .expect("non-empty path has a final ancestor");
@@ -356,6 +366,10 @@ fn replace_child_bounded(
             for (existing_key, value) in values.iter() {
                 charge()?;
                 if existing_key == key {
+                    #[allow(
+                        clippy::expect_used,
+                        reason = "Each key or position is visited once, so the owned replacement is consumed exactly once."
+                    )]
                     updated.insert(
                         Arc::clone(existing_key),
                         replacement.take().expect("ancestor key occurs once"),
@@ -377,6 +391,10 @@ fn replace_child_bounded(
                 .map_err(|_| resource("output-bytes"))?;
             for (position, value) in values.iter().enumerate() {
                 charge()?;
+                #[allow(
+                    clippy::expect_used,
+                    reason = "Each key or position is visited once, so the owned replacement is consumed exactly once."
+                )]
                 updated.push(if position == *index {
                     replacement.take().expect("ancestor index occurs once")
                 } else {

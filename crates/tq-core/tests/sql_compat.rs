@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM checks for jq's SQL-style `IN`, `INDEX`, and `JOIN` built-ins.
 
 use tq_core::{ResolveOptions, Value, Vm, VmLimits, analyze, parse, resolve};

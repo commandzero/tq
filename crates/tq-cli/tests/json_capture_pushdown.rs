@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Automatic JSON capture pushdown must retain DOM semantics at capture paths.
 
 use std::{ffi::OsString, io::Cursor};
@@ -184,7 +186,7 @@ fn empty_and_all_discarded_objects_keep_result_cardinality() {
     assert_eq!(empty_object, empty_object_dom);
     assert_eq!(empty_object.status, Ok(ExitStatus::Success));
     assert_eq!(empty_object.stdout, b"{}\n{}\n{}\n");
-    assert_eq!(empty_object.stderr, [] as [u8; 0]);
+    assert_eq!(empty_object.stderr, <[u8; 0]>::default());
 
     assert_same(
         &json_arguments(".groups[] | select(false)"),

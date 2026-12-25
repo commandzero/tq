@@ -43,6 +43,10 @@ impl Level {
             Self::Multiplication => Self::Unary,
             Self::Unary => Self::Postfix,
             Self::Postfix => Self::Primary,
+            #[allow(
+                clippy::unreachable,
+                reason = "Primary is the terminal precedence level and never schedules an operand."
+            )]
             Self::Primary => unreachable!("primary has no operand level"),
         }
     }
@@ -203,10 +207,18 @@ pub(super) fn expression(parser: &mut Parser<'_>) -> Result<super::Expr, Box<Dia
             return Err(error);
         }
     }
+    #[allow(
+        clippy::expect_used,
+        reason = "Successful completion leaves the single root expression."
+    )]
     Ok(values.pop().expect("completed expression").into_ast())
 }
 
 fn value(values: &mut Vec<Expr>) -> Expr {
+    #[allow(
+        clippy::expect_used,
+        reason = "Each reduction is scheduled below the operands it consumes."
+    )]
     values
         .pop()
         .expect("continuation receives its parsed operand")
@@ -399,7 +411,13 @@ fn object_value(
     {
         if variable {
             let ObjectKey::Static(name) = &key else {
-                unreachable!("variable key is static before colon")
+                #[allow(
+                    clippy::unreachable,
+                    reason = "The variable-key branch constructs only static keys."
+                )]
+                {
+                    unreachable!("variable key is static before colon")
+                }
             };
             key = ObjectKey::Computed(Expr::new(ExprKind::Variable(Arc::clone(name)), key_span));
         }
@@ -586,6 +604,10 @@ fn directive_header(
             Directive::Import { path, alias }
         }
         TokenKind::Module => Directive::Module,
+        #[allow(
+            clippy::unreachable,
+            reason = "Only directive openers schedule this parser task."
+        )]
         _ => unreachable!("directive opener"),
     };
     if !matches!(directive, Directive::Module)
@@ -1076,6 +1098,10 @@ fn step(
                     body: Box::new(body.into_ast()),
                 },
                 Directive::Module => ExprKind::Module {
+                    #[allow(
+                        clippy::expect_used,
+                        reason = "Module directives require metadata before this reduction."
+                    )]
                     metadata: boxed(metadata.expect("module always parses metadata")),
                     body: Box::new(body.into_ast()),
                 },
@@ -1184,6 +1210,10 @@ fn step(
             let kind = if patterns.len() == 1 {
                 ExprKind::Bind {
                     value: Box::new(input.into_ast()),
+                    #[allow(
+                        clippy::expect_used,
+                        reason = "The preceding length check established one pattern."
+                    )]
                     pattern: patterns.pop().expect("one pattern"),
                     body: Box::new(body.into_ast()),
                 }

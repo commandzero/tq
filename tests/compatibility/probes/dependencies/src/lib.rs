@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#![cfg(test)]
+use std::fmt::Write as _;
 
 use std::process::Command;
 
@@ -21,13 +23,13 @@ struct MathBoundaryCase {
 const ACOS_INPUTS: &[(&str, f64)] = &[
     ("-2", -2.0),
     ("-1", -1.0),
-    ("-0.9999999999999999", -0.9999999999999999),
+    ("-0.9999999999999999", -0.999_999_999_999_999_9),
     ("-0.5", -0.5),
     // jq's literal -0 is normalized before this pure libm comparison.
     ("-0", 0.0),
     ("0", 0.0),
     ("0.5", 0.5),
-    ("0.9999999999999999", 0.9999999999999999),
+    ("0.9999999999999999", 0.999_999_999_999_999_9),
     ("1", 1.0),
     ("2", 2.0),
     ("nan", f64::NAN),
@@ -107,7 +109,7 @@ const Y0_INPUTS: &[(&str, f64)] = &[
     ("1e-320", 1e-320),
     ("1e-10", 1e-10),
     ("0.5", 0.5),
-    ("0.9999999999999999", 0.9999999999999999),
+    ("0.9999999999999999", 0.999_999_999_999_999_9),
     ("1", 1.0),
     ("2", 2.0),
     ("10", 10.0),
@@ -155,7 +157,7 @@ fn ulp_distance(left: f64, right: f64) -> Option<u64> {
     Some(ordered_bits(left).abs_diff(ordered_bits(right)))
 }
 
-fn run_math_boundary_case(case: MathBoundaryCase) {
+fn run_math_boundary_case(case: &MathBoundaryCase) {
     let expression = case
         .inputs
         .iter()
@@ -222,10 +224,11 @@ fn run_math_boundary_case(case: MathBoundaryCase) {
 #[test]
 fn pinned_jq_math_boundary_probe_records_function_specific_ulp_observations() {
     let digest = Sha256::digest(std::fs::read(PINNED_JQ).expect("pinned jq bytes"));
-    let digest = digest
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let mut encoded = String::new();
+    for byte in digest {
+        write!(encoded, "{byte:02x}").unwrap();
+    }
+    let digest = encoded;
     assert_eq!(digest, PINNED_JQ_SHA256);
     println!("columns\toracle\tfunction\tstatus\tstdout\tstderr\tquery\tjq_sha256");
     println!("columns\tsample\tfunction\tinput\tjq_value\tsafe_libm_value\tulp_distance\tindex");
@@ -272,7 +275,7 @@ fn pinned_jq_math_boundary_probe_records_function_specific_ulp_observations() {
             apply: yn_zero,
         },
     ] {
-        run_math_boundary_case(case);
+        run_math_boundary_case(&case);
     }
 }
 
@@ -385,7 +388,7 @@ fn onig_safe_wrapper_probes_longest_and_limits_without_unsafe() {
     let re = onig::Regex::with_options(
         "(a|aa)",
         onig::RegexOptions::REGEX_OPTION_FIND_LONGEST,
-        &onig::Syntax::default(),
+        onig::Syntax::default(),
     )
     .unwrap();
     let mut region = onig::Region::new();

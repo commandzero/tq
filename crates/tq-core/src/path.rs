@@ -101,7 +101,13 @@ fn replace_at(
                 .ok_or_else(|| PathError::MissingKey { key: key.clone() })?;
             let replacement = replace_at(child, tail, replacement)?;
             let mut updated: Object = values.as_ref().clone();
-            *updated.get_mut(key).expect("key was just observed") = replacement;
+            #[allow(
+                clippy::expect_used,
+                reason = "The key was found in the original object and the update operates on its clone."
+            )]
+            {
+                *updated.get_mut(key).expect("key was just observed") = replacement;
+            }
             Ok(Value::object(updated))
         }
         (PathComponent::Index(index), Value::Array(values)) => {
@@ -110,7 +116,13 @@ fn replace_at(
                 .ok_or(PathError::MissingIndex { index: *index })?;
             let replacement = replace_at(child, tail, replacement)?;
             let mut updated = values.to_vec();
-            updated[*index] = replacement;
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "The index was found in the original array and the clone has the same length."
+            )]
+            {
+                updated[*index] = replacement;
+            }
             Ok(Value::array(updated))
         }
         (PathComponent::Key(key), _) => Err(PathError::MissingKey { key: key.clone() }),

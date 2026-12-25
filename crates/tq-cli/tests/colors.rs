@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Process-level JSON color contracts and environment precedence.
 
 use std::process::{Command, Output, Stdio};

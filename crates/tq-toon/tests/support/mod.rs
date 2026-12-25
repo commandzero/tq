@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Shared TOON 4.4 pinned-fixture loading and ordered semantic assertions.
 
 use std::{collections::BTreeSet, fmt::Write as _, fs, path::PathBuf};

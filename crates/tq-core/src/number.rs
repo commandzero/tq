@@ -312,7 +312,11 @@ impl Number {
         const MAX: f64 = 9_007_199_254_740_991.0;
         let value = self.as_f64();
         if value.fract() == 0.0 && value.abs() <= MAX {
-            #[allow(clippy::cast_possible_truncation)]
+            #[allow(
+                clippy::as_conversions,
+                clippy::cast_possible_truncation,
+                reason = "The guard admits only integral values within the exact 53-bit range."
+            )]
             Some(value as i64)
         } else {
             None
@@ -435,13 +439,15 @@ fn canonical_numeric_parts(parts: &DecimalParts) -> String {
             .saturating_add(scale);
         if point > 0 {
             let point = usize::try_from(point).unwrap_or(trimmed.len());
-            return format!("{sign}{}.{}", &trimmed[..point], &trimmed[point..]);
+            return {
+                let (whole, fraction) = trimmed.split_at(point);
+                format!("{sign}{whole}.{fraction}")
+            };
         }
         let zeroes = usize::try_from(point.unsigned_abs()).unwrap_or(usize::MAX);
         return format!("{sign}0.{}{trimmed}", "0".repeat(zeroes));
     }
-    let first = trimmed.as_bytes()[0] as char;
-    let rest = &trimmed[1..];
+    let (first, rest) = trimmed.split_at(1);
     let exponent_sign = if adjusted >= 0 { "+" } else { "" };
     if rest.is_empty() {
         format!("{sign}{first}E{exponent_sign}{adjusted}")
@@ -458,67 +464,21 @@ fn canonical_numeric_parts(parts: &DecimalParts) -> String {
     reason = "lossless decimal normalization keeps grammar and arbitrary-exponent handling together"
 )]
 fn canonicalize_unbounded_numeric_literal(source: &str) -> Result<String, NumberError> {
-    let bytes = source.as_bytes();
-    let mut index = usize::from(bytes.first() == Some(&b'-'));
-    let negative = index == 1;
-    if index >= bytes.len() {
-        return Err(NumberError::Invalid);
-    }
-    let integer_start = index;
-    if bytes[index] == b'0' {
-        index += 1;
-        if bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            return Err(NumberError::Invalid);
-        }
-    } else if bytes[index].is_ascii_digit() {
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-        }
-    } else {
-        return Err(NumberError::Invalid);
-    }
-    let integer_end = index;
-    let mut fraction_start = index;
-    let mut fraction_end = index;
-    if bytes.get(index) == Some(&b'.') {
-        index += 1;
-        fraction_start = index;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-        }
-        fraction_end = index;
-        if fraction_start == fraction_end {
-            return Err(NumberError::Invalid);
-        }
-    }
-
-    let mut exponent = BigInt::from(0);
-    if matches!(bytes.get(index), Some(b'e' | b'E')) {
-        index += 1;
-        let exponent_negative = bytes.get(index) == Some(&b'-');
-        if matches!(bytes.get(index), Some(b'+' | b'-')) {
-            index += 1;
-        }
-        let start = index;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-        }
-        if start == index {
-            return Err(NumberError::Invalid);
-        }
-        exponent = BigInt::parse_bytes(&bytes[start..index], 10).ok_or(NumberError::Invalid)?;
-        if exponent_negative {
+    let parts = literal_parts(source)?;
+    let negative = parts.negative;
+    let mut exponent =
+        BigInt::parse_bytes(parts.exponent.as_bytes(), 10).ok_or(NumberError::Invalid)?;
+    if parts.negative_exponent {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "BigInt has no fixed-width minimum on negation."
+        )]
+        {
             exponent = -exponent;
         }
     }
-    if index != bytes.len() {
-        return Err(NumberError::Invalid);
-    }
-
-    let mut digits = String::from(&source[integer_start..integer_end]);
-    if fraction_end > fraction_start {
-        digits.push_str(&source[fraction_start..fraction_end]);
-    }
+    let mut digits = parts.integer.to_owned();
+    digits.push_str(parts.fraction);
     let digits = digits.trim_start_matches('0');
     if digits.is_empty() {
         return Ok("0".to_owned());
@@ -526,10 +486,17 @@ fn canonicalize_unbounded_numeric_literal(source: &str) -> Result<String, Number
     let trimmed = digits.trim_end_matches('0');
     let removed = i64::try_from(digits.len().saturating_sub(trimmed.len()))
         .map_err(|_| NumberError::Invalid)?;
-    let fraction = i64::try_from(fraction_end.saturating_sub(fraction_start))
-        .map_err(|_| NumberError::Invalid)?;
+    let fraction = i64::try_from(parts.fraction.len()).map_err(|_| NumberError::Invalid)?;
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "BigInt exponent addition is arbitrary precision."
+    )]
     let scale = exponent + BigInt::from(removed.saturating_sub(fraction));
     let digit_count = i64::try_from(trimmed.len()).map_err(|_| NumberError::Invalid)?;
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "BigInt exponent addition is arbitrary precision."
+    )]
     let adjusted = &scale + BigInt::from(digit_count.saturating_sub(1));
     let sign = if negative { "-" } else { "" };
 
@@ -563,15 +530,17 @@ fn canonicalize_unbounded_numeric_literal(source: &str) -> Result<String, Number
             let point = digit_count.saturating_add(scale);
             if point > 0 {
                 let point = usize::try_from(point).unwrap_or(trimmed.len());
-                return Ok(format!("{sign}{}.{}", &trimmed[..point], &trimmed[point..]));
+                return Ok({
+                    let (whole, fraction) = trimmed.split_at(point);
+                    format!("{sign}{whole}.{fraction}")
+                });
             }
             let zeroes = usize::try_from(point.unsigned_abs()).unwrap_or(usize::MAX);
             return Ok(format!("{sign}0.{}{trimmed}", "0".repeat(zeroes)));
         }
     }
 
-    let first = trimmed.as_bytes()[0] as char;
-    let rest = &trimmed[1..];
+    let (first, rest) = trimmed.split_at(1);
     let exponent = adjusted.to_string();
     if rest.is_empty() {
         Ok(format!("{sign}{first}E{exponent}"))
@@ -580,90 +549,73 @@ fn canonicalize_unbounded_numeric_literal(source: &str) -> Result<String, Number
     }
 }
 
-struct LiteralEnvelope<'a> {
+struct LiteralParts<'a> {
     negative: bool,
-    integer: &'a [u8],
-    fraction: &'a [u8],
-    exponent: i64,
+    integer: &'a str,
+    fraction: &'a str,
+    negative_exponent: bool,
+    exponent: &'a str,
 }
 
-fn parse_literal_envelope(source: &str) -> Result<LiteralEnvelope<'_>, NumberError> {
-    let bytes = source.as_bytes();
-    let mut index = usize::from(bytes.first() == Some(&b'-'));
-    let negative = index == 1;
-    if index >= bytes.len() {
-        return Err(NumberError::Invalid);
-    }
-
-    let integer_start = index;
-    if bytes[index] == b'0' {
-        index += 1;
-        if bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            return Err(NumberError::Invalid);
-        }
-    } else if bytes[index].is_ascii_digit() && bytes[index] != b'0' {
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-        }
-    } else {
-        return Err(NumberError::Invalid);
-    }
-    let integer_end = index;
-
-    let mut fraction_start = index;
-    let mut fraction_end = index;
-    if bytes.get(index) == Some(&b'.') {
-        index += 1;
-        fraction_start = index;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-        }
-        fraction_end = index;
-        if fraction_start == fraction_end {
-            return Err(NumberError::Invalid);
-        }
-    }
-
-    let mut exponent = 0_i64;
-    if matches!(bytes.get(index), Some(b'e' | b'E')) {
-        index += 1;
-        let exponent_negative = bytes.get(index) == Some(&b'-');
-        if matches!(bytes.get(index), Some(b'+' | b'-')) {
-            index += 1;
-        }
-        let start = index;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            exponent = exponent
+impl LiteralParts<'_> {
+    fn bounded_exponent(&self) -> i64 {
+        // Preserve the existing symmetric limit even for exponents longer than i64.
+        let magnitude = self.exponent.bytes().fold(0_i64, |value, byte| {
+            value
                 .saturating_mul(10)
-                .saturating_add(i64::from(bytes[index] - b'0'));
-            index += 1;
-        }
-        if start == index {
-            return Err(NumberError::Invalid);
-        }
-        if exponent_negative {
-            exponent = -exponent;
+                .saturating_add(i64::from(byte & 0x0f))
+        });
+        if self.negative_exponent {
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "The magnitude is nonnegative, at most i64::MAX."
+            )]
+            {
+                -magnitude
+            }
+        } else {
+            magnitude
         }
     }
-    if index != bytes.len() {
+}
+
+fn decimal_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn decimal_integer(text: &str) -> bool {
+    decimal_digits(text) && (text.len() == 1 || !text.starts_with('0'))
+}
+
+fn literal_parts(source: &str) -> Result<LiteralParts<'_>, NumberError> {
+    let unsigned = source.strip_prefix('-').unwrap_or(source);
+    let (coefficient, signed_exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let exponent = signed_exponent
+        .strip_prefix(['+', '-'])
+        .unwrap_or(signed_exponent);
+    let (integer, fraction) = match coefficient.split_once('.') {
+        Some((integer, fraction)) if decimal_digits(fraction) => (integer, fraction),
+        Some(_) => return Err(NumberError::Invalid),
+        None => (coefficient, ""),
+    };
+    if !decimal_integer(integer) || !decimal_digits(exponent) {
         return Err(NumberError::Invalid);
     }
-
-    Ok(LiteralEnvelope {
-        negative,
-        integer: &bytes[integer_start..integer_end],
-        fraction: &bytes[fraction_start..fraction_end],
+    Ok(LiteralParts {
+        negative: source.starts_with('-'),
+        integer,
+        fraction,
+        negative_exponent: signed_exponent.starts_with('-'),
         exponent,
     })
 }
 
 fn validate_literal_with_limits(source: &str, limits: NumberLimits) -> Result<(), NumberError> {
-    let LiteralEnvelope {
-        negative,
-        integer,
-        fraction,
-        exponent,
-    } = parse_literal_envelope(source)?;
+    let parts = literal_parts(source)?;
+    let negative = parts.negative;
+    let integer = parts.integer.as_bytes();
+    let fraction = parts.fraction.as_bytes();
+    let exponent = parts.bounded_exponent();
     let total_digits = integer.len().saturating_add(fraction.len());
     let leading_zeroes = integer
         .iter()
@@ -701,7 +653,7 @@ fn validate_literal_with_limits(source: &str, limits: NumberLimits) -> Result<()
     let plain_length = if scale >= 0 {
         digits.saturating_add(usize::try_from(scale).unwrap_or(usize::MAX))
     } else {
-        digits.max(usize::try_from(-scale).unwrap_or(usize::MAX))
+        digits.max(usize::try_from(scale.unsigned_abs()).unwrap_or(usize::MAX))
     };
     let sign = usize::from(negative);
     let rendered = if plain_length <= limits.plain_expansion_digits {
@@ -741,13 +693,7 @@ fn validate_literal_with_limits(source: &str, limits: NumberLimits) -> Result<()
 }
 
 fn decimal_i64_bytes(value: i64) -> usize {
-    let magnitude = value.unsigned_abs();
-    let digits = if magnitude == 0 {
-        1
-    } else {
-        usize::try_from(magnitude.ilog10()).unwrap_or(usize::MAX) + 1
-    };
-    digits.saturating_add(usize::from(value < 0))
+    itoa::Buffer::new().format(value).len()
 }
 
 impl PartialEq for Number {
@@ -794,23 +740,25 @@ impl fmt::Display for Number {
 }
 
 fn runtime_f64_string(value: f64) -> String {
+    #[allow(
+        clippy::expect_used,
+        reason = "Callers handle nonfinite projections before formatting."
+    )]
     let mut rendered = serde_json::Number::from_f64(value)
         .expect("finite runtime values are valid JSON numbers")
         .to_string();
-    if let Some(dot) = rendered.find('.')
-        && rendered[dot + 1..] == *"0"
-    {
-        rendered.truncate(dot);
+    if let Some(integer) = rendered.strip_suffix(".0") {
+        rendered.truncate(integer.len());
     }
-    let Some(exponent) = rendered.find(['e', 'E']) else {
+    let Some((_, exponent)) = rendered.split_once(['e', 'E']) else {
         return rendered;
     };
-    let marker = exponent + 1;
-    let exponent_digits = rendered[marker..].to_owned();
-    let (sign, digits) = match exponent_digits.as_bytes().first() {
-        Some(b'+' | b'-') => (&exponent_digits[..1], &exponent_digits[1..]),
-        _ => ("+", exponent_digits.as_str()),
+    let marker = rendered.len().abs_diff(exponent.len());
+    let (sign, digits) = match exponent.as_bytes().first() {
+        Some(b'+' | b'-') => exponent.split_at(1),
+        _ => ("+", exponent),
     };
+    let sign = if sign == "-" { "-" } else { "+" };
     let digits = if sign == "-" && digits.len() == 1 {
         format!("0{digits}")
     } else {
@@ -880,69 +828,12 @@ impl DecimalParts {
     }
 
     fn parse(source: &str) -> Result<Self, NumberError> {
-        let bytes = source.as_bytes();
-        let mut index = usize::from(bytes.first() == Some(&b'-'));
-        let negative = index == 1;
-        if index >= bytes.len() {
-            return Err(NumberError::Invalid);
-        }
-        let integer_start = index;
-        if bytes[index] == b'0' {
-            index += 1;
-            if bytes.get(index).is_some_and(u8::is_ascii_digit) {
-                return Err(NumberError::Invalid);
-            }
-        } else if bytes[index].is_ascii_digit() && bytes[index] != b'0' {
-            while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-                index += 1;
-            }
-        } else {
-            return Err(NumberError::Invalid);
-        }
-        let integer_end = index;
-        let mut fraction_start = index;
-        let mut fraction_end = index;
-        if bytes.get(index) == Some(&b'.') {
-            index += 1;
-            fraction_start = index;
-            while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-                index += 1;
-            }
-            fraction_end = index;
-            if fraction_start == fraction_end {
-                return Err(NumberError::Invalid);
-            }
-        }
-        let mut exponent = 0_i64;
-        if matches!(bytes.get(index), Some(b'e' | b'E')) {
-            index += 1;
-            let exponent_negative = bytes.get(index) == Some(&b'-');
-            if matches!(bytes.get(index), Some(b'+' | b'-')) {
-                index += 1;
-            }
-            let start = index;
-            while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-                exponent = exponent
-                    .saturating_mul(10)
-                    .saturating_add(i64::from(bytes[index] - b'0'));
-                index += 1;
-            }
-            if start == index {
-                return Err(NumberError::Invalid);
-            }
-            if exponent_negative {
-                exponent = -exponent;
-            }
-        }
-        if index != bytes.len() {
-            return Err(NumberError::Invalid);
-        }
-        let mut digits = String::from(&source[integer_start..integer_end]);
-        if fraction_end > fraction_start {
-            digits.push_str(&source[fraction_start..fraction_end]);
-        }
-        let fraction_digits =
-            i64::try_from(fraction_end.saturating_sub(fraction_start)).unwrap_or(i64::MAX);
+        let parts = literal_parts(source)?;
+        let negative = parts.negative;
+        let exponent = parts.bounded_exponent();
+        let mut digits = parts.integer.to_owned();
+        digits.push_str(parts.fraction);
+        let fraction_digits = i64::try_from(parts.fraction.len()).unwrap_or(i64::MAX);
         let coefficient_digits = digits.trim_start_matches('0').len().max(1);
         Ok(Self {
             negative,
@@ -1022,15 +913,17 @@ impl DecimalParts {
                 let point = digit_count.saturating_add(self.scale);
                 if point > 0 {
                     let point = usize::try_from(point).unwrap_or(digits.len());
-                    format!("{sign}{}.{}", &digits[..point], &digits[point..])
+                    {
+                        let (whole, fraction) = digits.split_at(point);
+                        format!("{sign}{whole}.{fraction}")
+                    }
                 } else {
                     let zeroes = usize::try_from(point.unsigned_abs()).unwrap_or(usize::MAX);
                     format!("{sign}0.{}{digits}", "0".repeat(zeroes))
                 }
             }
         } else {
-            let first = digits.as_bytes()[0] as char;
-            let rest = &digits[1..];
+            let (first, rest) = digits.split_at(1);
             let exponent_sign = if adjusted_exponent >= 0 { "+" } else { "" };
             if rest.is_empty() {
                 format!("{sign}{first}E{exponent_sign}{adjusted_exponent}")
@@ -1054,32 +947,11 @@ fn canonical_plain_integer(
     source: &str,
     limits: NumberLimits,
 ) -> Result<Option<String>, NumberError> {
-    let bytes = source.as_bytes();
-    let mut index = usize::from(bytes.first() == Some(&b'-'));
-    if index >= bytes.len() {
+    let integer = source.strip_prefix('-').unwrap_or(source);
+    if !decimal_integer(integer) {
         return Ok(None);
     }
-    let integer_start = index;
-    if bytes[index] == b'0' {
-        index += 1;
-        if bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            return Ok(None);
-        }
-    } else if bytes[index].is_ascii_digit() {
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-        }
-    } else {
-        return Ok(None);
-    }
-    if index != bytes.len() {
-        return Ok(None);
-    }
-    let coefficient_digits = bytes[integer_start..]
-        .iter()
-        .skip_while(|digit| **digit == b'0')
-        .count()
-        .max(1);
+    let coefficient_digits = integer.len();
     if coefficient_digits > limits.coefficient_digits {
         return Err(NumberError::CoefficientDigits {
             limit: limits.coefficient_digits,
@@ -1088,9 +960,7 @@ fn canonical_plain_integer(
     // DecimalParts::canonical switches to scientific notation when a
     // nonzero plain integer exceeds this expansion budget. Keep that
     // representation and its rendered-byte check on the general path.
-    if bytes[integer_start..].iter().any(|digit| *digit != b'0')
-        && coefficient_digits > limits.plain_expansion_digits
-    {
+    if integer != "0" && coefficient_digits > limits.plain_expansion_digits {
         return Ok(None);
     }
     if source.len() > limits.rendered_bytes {
@@ -1109,7 +979,7 @@ fn render_zero(scale: i64, plain_expansion_digits: usize) -> String {
         return format!("0E+{scale}");
     }
     let fractional = scale.unsigned_abs();
-    if fractional <= 6 && fractional <= plain_expansion_digits as u64 {
+    if fractional <= 6 && fractional <= crate::offset_u64(plain_expansion_digits) {
         return format!("0.{}", "0".repeat(usize::try_from(fractional).unwrap_or(0)));
     }
     format!("0E{scale}")
@@ -1196,6 +1066,25 @@ mod tests {
             });
         }
         parts.canonical(limits)
+    }
+
+    #[test]
+    fn shared_decimal_grammar_rejects_missing_digits_and_repeated_markers() {
+        for text in [
+            "", "-", "+1", "01", "-00", ".1", "1.", "1.e1", "1e", "1e+", "1e--2", "1e1E2", "1.2.3",
+            "1e１",
+        ] {
+            assert!(Number::parse(text).is_err(), "{text}");
+            assert!(Number::validate_literal(text).is_err(), "{text}");
+            assert!(
+                Number::canonicalize_literal_numeric(text).is_err(),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            Number::canonicalize_literal_numeric("-1.25E+02").unwrap(),
+            "-125"
+        );
     }
 
     #[test]

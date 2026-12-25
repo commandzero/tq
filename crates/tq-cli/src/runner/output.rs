@@ -43,6 +43,10 @@ impl<'a, W: Write> ResultOutput<'a, W> {
         capture: Option<RunTestCaptureHandle>,
     ) -> Self {
         let palette = color_palette(options);
+        #[allow(
+            clippy::expect_used,
+            reason = "CLI validation has already checked the output format and its framing before writer construction."
+        )]
         Self {
             writer,
             options,

@@ -164,7 +164,12 @@ impl<R: Read> JsonSequenceInput<R> {
                             } else {
                                 "Truncated value"
                             };
-                            format!("{reason} at line {line}, column {}", column + 1)
+                            format!(
+                                "{reason} at line {line}, column {}",
+                                column
+                                    .checked_add(1)
+                                    .ok_or(FormatError::Resource("column"))?
+                            )
                         } else if ended {
                             format!("{message} at EOF at line {line}, column {column}")
                         } else {
@@ -184,7 +189,7 @@ impl<R: Read> JsonSequenceInput<R> {
                 return Ok(None);
             };
             self.segment_index = index;
-            let segment_line = self.frames.borrow().location().0 as u64;
+            let segment_line = crate::count_u64(self.frames.borrow().location().0);
             let decoder = crate::json_recovery::JsonRecoveryDecoder::new_with_line(
                 SegmentReader(Rc::clone(&self.frames)),
                 self.maximum_depth,
@@ -389,6 +394,10 @@ impl<R: Read> CommittedInput<R> {
     /// # Errors
     ///
     /// Distinguishes fatal input failures from the caller's error type.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "All event formats share admission and completion checks around this exhaustive dispatch."
+    )]
     pub fn consume_events<E>(
         mut self,
         mut consume: impl FnMut(NativeInputObservation) -> Result<ControlFlow<()>, E>,
@@ -481,7 +490,13 @@ impl<R: Read> CommittedInput<R> {
             | NativeFormat::JsonSequence
             | NativeFormat::Csv
             | NativeFormat::Tsv => {
-                unreachable!("selection checked event support")
+                #[allow(
+                    clippy::unreachable,
+                    reason = "Selection rejects formats without an event decoder before dispatch."
+                )]
+                {
+                    unreachable!("selection checked event support")
+                }
             }
         };
         if let Some(stopped) = consumer.stopped {
@@ -539,7 +554,13 @@ impl<R: Read> CommittedInput<R> {
         let document = match &mut self.state {
             InputState::Delimited(source) => source.next_document()?,
             InputState::JsonSequence(_) => {
-                unreachable!("sequence observations are handled separately")
+                #[allow(
+                    clippy::unreachable,
+                    reason = "Sequence sources are dispatched separately by next_observation."
+                )]
+                {
+                    unreachable!("sequence observations are handled separately")
+                }
             }
             InputState::Json(source) => source.next_document()?,
             InputState::JsonLines(source) => source.next_document()?,
@@ -558,12 +579,12 @@ impl<R: Read> CommittedInput<R> {
                 if let Some(reader) = reader.take() {
                     let mut bytes = Vec::new();
                     reader
-                        .take(
+                        .take(crate::count_u64(
                             self.selection
                                 .options
                                 .maximum_source_bytes
-                                .saturating_add(1) as u64,
-                        )
+                                .saturating_add(1),
+                        ))
                         .read_to_end(&mut bytes)?;
                     *documents =
                         decode_bytes(&bytes, &self.identity, self.selection.options)?.into();
@@ -631,8 +652,11 @@ impl<R: Read> Read for BoundedInput<R> {
             return Err(io::Error::other("native input source-byte limit exceeded"));
         }
         let available = buffer.len().min(self.remaining);
-        let count = self.reader.read(&mut buffer[..available])?;
-        self.remaining -= count;
+        let count = self.reader.read(buffer.split_at_mut(available).0)?;
+        self.remaining = self
+            .remaining
+            .checked_sub(count)
+            .ok_or(io::ErrorKind::InvalidData)?;
         Ok(count)
     }
 }

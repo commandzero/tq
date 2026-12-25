@@ -1,5 +1,14 @@
 //! Shared compatibility, corpus, and benchmark test support.
 
+#[allow(
+    clippy::as_conversions,
+    reason = "The compile-time width check guarantees lossless widening of buffer lengths."
+)]
+const fn byte_count(value: usize) -> u64 {
+    const { assert!(usize::BITS <= u64::BITS) }
+    value as u64
+}
+
 /// Refreshable corpus acquisition and integrity primitives.
 pub mod corpus;
 

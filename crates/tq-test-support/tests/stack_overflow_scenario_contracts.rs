@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Executable contracts for the corrected Stack Overflow benchmark scenarios.
 
 #![allow(missing_docs)]

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Cross-format materialization and ordered semantic-equivalence tests.
 
 use serde_json::{Map, Value, json};
@@ -352,7 +354,7 @@ fn identity(path: &std::path::Path, manifest_path: &str) -> ArtifactIdentity {
     }
     ArtifactIdentity {
         path: manifest_path.to_owned(),
-        bytes: bytes.len() as u64,
+        bytes: u64::try_from(bytes.len()).unwrap(),
         sha256,
     }
 }

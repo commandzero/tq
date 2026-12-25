@@ -457,6 +457,10 @@ impl<P: QueryPhase> Query<P> {
             output.push_str("effects:\n");
             for cause in &self.inner.analysis.causes {
                 use std::fmt::Write as _;
+                #[allow(
+                    clippy::expect_used,
+                    reason = "Writing these display fields into a String cannot produce a formatting error."
+                )]
                 writeln!(
                     output,
                     "- {:?} at {}..{}",
@@ -469,6 +473,10 @@ impl<P: QueryPhase> Query<P> {
             output.push_str("modules:\n");
             for module in &self.inner.modules {
                 use std::fmt::Write as _;
+                #[allow(
+                    clippy::expect_used,
+                    reason = "Writing these display fields into a String cannot produce a formatting error."
+                )]
                 writeln!(
                     output,
                     "- {} {} sha256={}",
@@ -1028,14 +1036,15 @@ fn hybrid_lowering(expr: &Expr) -> Option<HybridLowering> {
     };
     let producer = automatic_lowering(producer)?;
     producer.projection.as_ref()?;
-    let collection = stages[0].span;
-    let mut suffix_stages = &stages[1..];
+    let (collection_stage, mut suffix_stages) = stages.split_first()?;
+    let collection = collection_stage.span;
     let (preparation, blocking_cause) = if suffix_stages
         .first()
         .is_some_and(|stage| is_builtin_call(stage, "sort", 0))
     {
-        let span = suffix_stages[0].span;
-        suffix_stages = &suffix_stages[1..];
+        let (stage, rest) = suffix_stages.split_first()?;
+        let span = stage.span;
+        suffix_stages = rest;
         (HybridPreparation::StableSortRuns, span)
     } else {
         (HybridPreparation::Collect, collection)
@@ -1116,26 +1125,28 @@ fn compile_prefix_accesses(
 fn automatic_lowering(expr: &Expr) -> Option<AutomaticLowering> {
     let mut stages = Vec::new();
     flatten_pipe(expr, &mut stages);
-    let first = stages.first()?;
+    let (first, remaining) = stages.split_first()?;
     let mut accesses = Vec::new();
     navigation(first, &mut accesses)?;
     let iterate = accesses
         .iter()
         .position(|(access, _)| matches!(access, Access::Iterate))?;
-    if accesses[iterate + 1..]
+    let (before, tail) = accesses.split_at(iterate);
+    let ((_, identity_span), after) = tail.split_first()?;
+    if after
         .iter()
         .any(|(access, _)| matches!(access, Access::Iterate))
     {
         return None;
     }
-    let prefix = accesses[..iterate]
+    let prefix = before
         .iter()
         .map(|(access, _)| static_component(access))
         .collect::<Option<Vec<_>>>()?;
-    let projection = projection_path(&accesses[iterate + 1..], &stages[1..]);
-    let identity_span = accesses[iterate].1;
+    let projection = projection_path(after, remaining);
+    let identity_span = *identity_span;
     let mut item = Expr::new(ExprKind::Identity, identity_span);
-    for (access, span) in &accesses[iterate + 1..] {
+    for (access, span) in after {
         item = Expr::new(
             ExprKind::Access {
                 base: Box::new(item),
@@ -1144,7 +1155,7 @@ fn automatic_lowering(expr: &Expr) -> Option<AutomaticLowering> {
             *span,
         );
     }
-    for stage in &stages[1..] {
+    for stage in remaining {
         let span = Span::new(item.span.source, item.span.start, stage.span.end);
         item = Expr::new(
             ExprKind::Pipe(Box::new(item), Box::new((*stage).clone())),
@@ -1169,7 +1180,7 @@ fn automatic_lowering(expr: &Expr) -> Option<AutomaticLowering> {
         scalar_events_only: scalar_event_filter(&item),
         item,
         base,
-        prefix_accesses: accesses[..iterate].to_vec(),
+        prefix_accesses: before.to_vec(),
     })
 }
 
@@ -1192,7 +1203,7 @@ fn object_capture_paths(item: &Expr) -> Option<Vec<Vec<PathComponent>>> {
                 arguments,
                 target: Some(ast::CallTarget::Builtin),
             } if input_stage && &**name == "select" && arguments.len() == 1 => {
-                collect_object_paths(&arguments[0], &mut paths)?;
+                collect_object_paths(arguments.first()?, &mut paths)?;
             }
             ExprKind::Access { .. } if input_stage => {
                 let path = static_object_path(stage)?;

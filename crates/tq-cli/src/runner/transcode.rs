@@ -64,7 +64,7 @@ pub(super) fn transcode_proof(
             ToonFraming::Unframed => TranscodeCommitment::AtomicUnframed,
         },
         limits: TranscodeLimits {
-            maximum_memory_bytes: options.limits.preparation_memory_bytes as u64,
+            maximum_memory_bytes: crate::byte_count(options.limits.preparation_memory_bytes),
             maximum_spool_bytes: options.limits.spool_bytes,
             maximum_output_bytes: options.limits.output_bytes,
             maximum_depth: options.limits.depth,
@@ -85,6 +85,10 @@ pub(super) fn run_transcode_filter<R: Read, W: Write>(
     stdin: &mut R,
     stdout: &mut W,
 ) -> Result<ExitStatus, RunError> {
+    #[allow(
+        clippy::expect_used,
+        reason = "Only analysis with a transcode proof selects this execution plan."
+    )]
     let proof = *plan
         .transcode_proof()
         .expect("typed transcode plan carries its proof");
@@ -225,7 +229,12 @@ fn transcode_sources<R: Read, W: Write>(
         options.files.clone()
     };
     for (index, path) in files.into_iter().enumerate() {
-        let source = SourceId::new(u32::try_from(index + 1).unwrap_or(u32::MAX));
+        let source = SourceId::new(
+            u32::try_from(index)
+                .ok()
+                .and_then(|index| index.checked_add(1))
+                .unwrap_or(u32::MAX),
+        );
         if path == Path::new("-") {
             transcode_reader(options, format, &mut *stdin, "<stdin>", source, consumer)?;
         } else {
@@ -252,7 +261,10 @@ fn transcode_reader<R: Read, W: Write>(
     consumer: &mut TranscodeConsumer<W>,
 ) -> Result<(), RunError> {
     NativeFormat::from_input(format)
-        .expect("typed transcode proof has a committed format")
+        .ok_or_else(|| FormatError::Parse {
+            format,
+            message: "missing committed input format".to_owned(),
+        })?
         .select_input(decode_options(options, format), InputRepresentation::Events)?
         .open(reader, identity)
         .consume_codec_events(source, consumer)

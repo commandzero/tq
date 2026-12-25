@@ -100,7 +100,13 @@ fn prepend_startup(
         match &startup.kind {
             ExprKind::Define { .. } => {
                 let ExprKind::Define { definition, body } = startup.into_ast().kind else {
-                    unreachable!("startup definition checked before ownership transfer")
+                    #[allow(
+                        clippy::unreachable,
+                        reason = "The startup definition variant was checked before ownership transfer."
+                    )]
+                    {
+                        unreachable!("startup definition checked before ownership transfer")
+                    }
                 };
                 definitions.push(owned::Definition {
                     name: definition.name,
@@ -237,6 +243,10 @@ impl Parser<'_> {
             TokenKind::LeftBracket => {
                 let mut patterns = Vec::new();
                 while !matches!(self.current().kind, TokenKind::RightBracket) {
+                    #[allow(
+                        clippy::arithmetic_side_effects,
+                        reason = "Pattern recursion is guarded by the parser depth limit."
+                    )]
                     patterns.push(self.binding_pattern_at_depth(depth + 1)?);
                     if self.take(|kind| matches!(kind, TokenKind::Comma)).is_none() {
                         break;
@@ -262,6 +272,10 @@ impl Parser<'_> {
                                 |kind| matches!(kind, TokenKind::Colon),
                                 "':' after object binding key",
                             )?;
+                            #[allow(
+                                clippy::arithmetic_side_effects,
+                                reason = "Pattern recursion is guarded by the parser depth limit."
+                            )]
                             (name, self.binding_pattern_at_depth(depth + 1)?)
                         }
                         _ => {
@@ -319,14 +333,26 @@ impl Parser<'_> {
     }
 
     fn current(&self) -> &Token {
-        &self.tokens[self.index.min(self.tokens.len() - 1)]
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "The lexer appends EOF and advance stops at that sentinel."
+        )]
+        &self.tokens[self.index]
     }
 
     fn advance(&mut self) -> &Token {
         let current = self.index;
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "The token cursor is bounded by an allocated slice containing EOF."
+        )]
         if self.index + 1 < self.tokens.len() {
             self.index += 1;
         }
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "The lexer appends EOF and advance stops at that sentinel."
+        )]
         &self.tokens[current]
     }
 
@@ -545,7 +571,7 @@ mod tests {
             query.hir(),
             "label($outer; comma(comma(1, break($outer)), 2))"
         );
-        assert_eq!(query.source().text().len() as u64, 33);
+        assert_eq!(query.source().text().len(), 33);
 
         for malformed in ["label", "label x | .", "label $x .", "break", "break x"] {
             assert!(parse(malformed).is_err(), "{malformed}");
@@ -597,7 +623,7 @@ mod tests {
             reduce.hir(),
             "reduce(comma(1, 2) as $x; init: 0; update: add(., $x))"
         );
-        assert_eq!(reduce.source().text().len() as u64, 30);
+        assert_eq!(reduce.source().text().len(), 30);
 
         let foreach = parse("foreach .[] as $x (0; . + $x; .)").unwrap();
         assert_eq!(

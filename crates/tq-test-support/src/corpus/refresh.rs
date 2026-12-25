@@ -395,7 +395,9 @@ fn is_lossless_yaml_profile(path: &Path) -> Result<bool, io::Error> {
     let mut file = fs::File::open(path)?;
     let mut prefix = [0_u8; 64];
     let read = file.read(&mut prefix)?;
-    Ok(prefix[..read]
+    Ok(prefix
+        .split_at(read)
+        .0
         .iter()
         .copied()
         .find(|byte| !byte.is_ascii_whitespace())

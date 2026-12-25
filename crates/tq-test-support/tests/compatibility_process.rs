@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Compatibility subprocess isolation tests.
 
 #![cfg(any(target_os = "macos", target_os = "linux"))]
@@ -72,8 +74,8 @@ fn early_exit_treats_closed_stdin_as_completed() {
 
     assert_eq!(outcome.status, ProcessStatus::Exited);
     assert_eq!(outcome.exit_code, Some(0));
-    assert_eq!(outcome.stdout, [] as [u8; 0]);
-    assert_eq!(outcome.stderr, [] as [u8; 0]);
+    assert_eq!(outcome.stdout, <[u8; 0]>::default());
+    assert_eq!(outcome.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -120,7 +122,7 @@ fn concurrent_children_do_not_inherit_other_invocations_capture_pipes() {
                 let outcome = outcome.expect("concurrent process observation");
                 assert_eq!(outcome.status, ProcessStatus::Exited);
                 assert_eq!(outcome.exit_code, Some(0));
-                assert_eq!(outcome.stderr, [] as [u8; 0]);
+                assert_eq!(outcome.stderr, <[u8; 0]>::default());
                 let observed = observed_pipe_identities(&outcome.stdout);
                 let unexpected: Vec<_> = observed.difference(&baseline).collect();
                 assert!(
@@ -201,7 +203,7 @@ fn parent_pipe_identities() -> std::collections::BTreeSet<PipeIdentity> {
                 // Concurrent tests may close a descriptor after readdir.
                 Err(error)
                     if error.kind() == std::io::ErrorKind::NotFound
-                        || error.raw_os_error() == Some(nix::errno::Errno::EBADF as i32) =>
+                        || error.raw_os_error() == Some(nix::libc::EBADF) =>
                 {
                     None
                 }

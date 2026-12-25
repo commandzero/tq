@@ -26,7 +26,9 @@ pub(crate) fn write_marked_byte<W: Write + ?Sized>(
     let Some(index) = bytes.iter().position(|byte| *byte == marker) else {
         return writer.write_all(bytes);
     };
-    writer.write_all(&bytes[..index])?;
-    write_span_bounded(writer, palette, role, &bytes[index..=index])?;
-    writer.write_all(&bytes[index + 1..])
+    let (before, tail) = bytes.split_at(index);
+    let (marker, after) = tail.split_at(1);
+    writer.write_all(before)?;
+    write_span_bounded(writer, palette, role, marker)?;
+    writer.write_all(after)
 }

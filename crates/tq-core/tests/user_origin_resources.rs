@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public origin-token regressions for bounded path reconstruction.
 
 use tq_core::{ResolveOptions, Value, Vm, VmError, VmLimits, analyze, parse, resolve};

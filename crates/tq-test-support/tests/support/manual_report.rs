@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Small, explicit manual-report fixtures for integrity and renderer tests.
 
 use std::{

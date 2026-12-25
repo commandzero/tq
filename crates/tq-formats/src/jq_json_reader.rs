@@ -51,33 +51,60 @@ impl<R: Read> JqJsonReader<R> {
         self.chunk.clear();
         let limit = output.len().min(JQ_READ_BYTES);
         (&mut self.reader)
-            .take(limit as u64)
+            .take(crate::count_u64(limit))
             .read_until(b'\n', &mut self.chunk)?;
         if self.chunk.len() == JQ_READ_BYTES {
             let available = output.len().saturating_sub(self.chunk.len());
             let continuation = utf8_continuation_bytes(&self.chunk).min(available);
             (&mut self.reader)
-                .take(continuation as u64)
+                .take(crate::count_u64(continuation))
                 .read_to_end(&mut self.chunk)?;
         }
         if self.chunk.last() == Some(&b'\n') {
             self.line_number = self.line_number.saturating_add(1);
         }
-        output[..self.chunk.len()].copy_from_slice(&self.chunk);
+        output
+            .get_mut(..self.chunk.len())
+            .ok_or_else(|| io::Error::other("JSON chunk exceeds read buffer"))?
+            .copy_from_slice(&self.chunk);
         Ok(self.chunk.len())
     }
 }
 
 fn utf8_continuation_bytes(chunk: &[u8]) -> usize {
-    let tail = &chunk[chunk.len().saturating_sub(4)..];
-    let Some(lead) = tail.iter().rposition(|byte| byte & 0xc0 != 0x80) else {
+    let Some((present, lead)) = (1..=4)
+        .zip(chunk.iter().rev().copied())
+        .find(|(_, byte)| byte & 0xc0 != 0x80)
+    else {
         return 0;
     };
-    let width: usize = match tail[lead] {
+    let width: usize = match lead {
         0xc2..=0xdf => 2,
         0xe0..=0xef => 3,
         0xf0..=0xf4 => 4,
         _ => 1,
     };
-    width.saturating_sub(tail.len() - lead)
+    width.saturating_sub(present)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utf8_continuation_bytes;
+
+    #[test]
+    fn only_incomplete_utf8_tails_request_more_bytes() {
+        for (tail, missing) in [
+            (b"".as_slice(), 0),
+            (b"abc", 0),
+            (b"abc\xc2", 1),
+            (b"\xe2\x82", 1),
+            (b"\xf0", 3),
+            (b"\xf0\x9f", 2),
+            (b"\xf0\x9f\x98", 1),
+            (b"\xf0\x9f\x98\x80", 0),
+            (b"\x80\x80\x80\x80", 0),
+        ] {
+            assert_eq!(utf8_continuation_bytes(tail), missing, "{tail:?}");
+        }
+    }
 }

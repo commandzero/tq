@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM checks for jq's bounded recursive utility filters.
 
 use tq_core::{ResolveOptions, Value, Vm, VmLimits, analyze, parse, resolve};
@@ -50,7 +52,7 @@ fn while_and_until_update_the_current_value() {
     );
     assert_eq!(
         evaluate("while(false; . + 1)", "1"),
-        [] as [tq_core::Value; 0]
+        <[tq_core::Value; 0]>::default()
     );
     assert_eq!(evaluate("until(true; . + 1)", "1")[0].to_string(), "1");
 }
@@ -72,11 +74,11 @@ fn recursive_utilities_preserve_empty_and_multiple_update_cardinality() {
 fn recursive_conditions_preserve_empty_and_multi_result_predicates() {
     assert_eq!(
         evaluate("while(empty; . + 1)", "0"),
-        [] as [tq_core::Value; 0]
+        <[tq_core::Value; 0]>::default()
     );
     assert_eq!(
         evaluate("until(empty; . + 1)", "0"),
-        [] as [tq_core::Value; 0]
+        <[tq_core::Value; 0]>::default()
     );
     assert_eq!(
         evaluate("limit(6; while((. < 2, false); . + 1))", "0")

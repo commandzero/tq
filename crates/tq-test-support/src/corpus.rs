@@ -231,8 +231,8 @@ pub fn fetch(
         if read == 0 {
             break;
         }
-        temporary.write_all(&buffer[..read])?;
-        hasher.update(&buffer[..read]);
+        temporary.write_all(buffer.split_at(read).0)?;
+        hasher.update(buffer.split_at(read).0);
         let read_bytes =
             u64::try_from(read).map_err(|_| io::Error::other("read length does not fit in u64"))?;
         bytes = bytes
@@ -275,15 +275,7 @@ fn normalize_content_type(content_type: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn encode_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
-        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    encoded
-}
+use crate::compatibility::encode_hex;
 
 /// Identity of an extracted archive member.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -406,8 +398,8 @@ pub fn extract_zip_member(
                 actual: uncompressed_bytes,
             });
         }
-        temporary.write_all(&buffer[..read])?;
-        hasher.update(&buffer[..read]);
+        temporary.write_all(buffer.split_at(read).0)?;
+        hasher.update(buffer.split_at(read).0);
     }
 
     temporary.flush()?;

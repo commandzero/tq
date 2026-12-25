@@ -281,6 +281,10 @@ pub(super) fn map(expr: Expr, mut visit: impl FnMut(&mut Expr)) -> Expr {
     while let Some((mut node, ready)) = pending.pop() {
         if ready {
             let slots = children_mut(&mut node);
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "Postorder traversal leaves exactly one completed result per child slot on the stack."
+            )]
             let offset = output.len() - slots.len();
             for (slot, child) in slots.into_iter().zip(output.drain(offset..)) {
                 *slot = child;
@@ -296,6 +300,10 @@ pub(super) fn map(expr: Expr, mut visit: impl FnMut(&mut Expr)) -> Expr {
             pending.extend(children.into_iter().rev().map(|child| (child, false)));
         }
     }
+    #[allow(
+        clippy::expect_used,
+        reason = "Traversal starts with one root and emits it after all children."
+    )]
     output.pop().expect("mapped root")
 }
 
@@ -307,6 +315,10 @@ pub(super) fn clone_expr(expr: &Expr) -> Expr {
         if ready {
             let mut copy = shallow_clone(node);
             let slots = children_mut(&mut copy);
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "Postorder traversal leaves exactly one completed result per child slot on the stack."
+            )]
             let offset = output.len() - slots.len();
             for (slot, child) in slots.into_iter().zip(output.drain(offset..)) {
                 *slot = child;
@@ -317,6 +329,10 @@ pub(super) fn clone_expr(expr: &Expr) -> Expr {
             pending.extend(children(node).into_iter().rev().map(|child| (child, false)));
         }
     }
+    #[allow(
+        clippy::expect_used,
+        reason = "Traversal starts with one root and emits it after all children."
+    )]
     output.pop().expect("cloned root")
 }
 
@@ -632,7 +648,7 @@ mod tests {
             first.span,
             match &module.ast().kind {
                 ExprKind::Define { definition, .. } => definition.span,
-                _ => unreachable!(),
+                _ => panic!("expected a definition in the parsed module"),
             }
         );
         assert_eq!(spliced.span, span);

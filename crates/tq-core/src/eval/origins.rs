@@ -225,8 +225,8 @@ fn path_with_component_bounded(
 pub(super) fn alias_path_for_input(alias: &PathAlias, input_origin: &OriginToken) -> Path {
     let input_components = input_origin.path.components();
     let alias_components = alias.path.components();
-    if alias_components.starts_with(input_components) {
-        Path::new(alias_components[input_components.len()..].to_vec())
+    if let Some(relative) = alias_components.strip_prefix(input_components) {
+        Path::new(relative.to_vec())
     } else {
         Path::root()
     }
@@ -243,8 +243,9 @@ pub(super) fn relative_alias_path(
     };
     let input_components = input_origin.path.components();
     let value_components = value_origin.path.components();
-    if input_origin.root == value_origin.root && value_components.starts_with(input_components) {
-        let relative = &value_components[input_components.len()..];
+    if input_origin.root == value_origin.root
+        && let Some(relative) = value_components.strip_prefix(input_components)
+    {
         if relative.len() > limits.path_stack {
             return Err(resource("path-stack"));
         }

@@ -43,6 +43,10 @@ pub(super) type RunTestCaptureHandle = Arc<Mutex<RunTestCapture>>;
 
 impl RunTestCapture {
     pub(super) fn new(expected_values: usize) -> Self {
+        #[allow(
+            clippy::expect_used,
+            reason = "The fixed run-tests file cap is below the minimum supported usize maximum."
+        )]
         Self {
             values: Vec::new(),
             retained_bytes: 0,
@@ -102,13 +106,11 @@ pub(super) fn run_tests<R: Read, W: Write, E: Write>(
         .map_err(|_| RunError::Cli(CliError::Usage("test file must be UTF-8".to_owned())))?;
     let (cases, mut malformed) = parse_run_test_cases(&source);
     let mut passed = 0_usize;
-    for (number, case) in cases.iter().enumerate() {
+    for (number, case) in (1_usize..).zip(&cases) {
         writeln!(
             stdout,
             "Test #{}: '{}' at line number {}",
-            number + 1,
-            case.filter,
-            case.line
+            number, case.filter, case.line
         )?;
         let outcome = run_test_case(case, process_ambient)?;
         let RunTestOutcome {
@@ -281,45 +283,33 @@ pub(super) fn parse_run_test_cases(source: &str) -> (Vec<RunTestCase>, usize) {
     let mut malformed = 0_usize;
     let mut block: Vec<(usize, &str)> = Vec::new();
     let mut finish = |block: &mut Vec<(usize, &str)>| {
-        if block.is_empty() {
-            return;
-        }
-        let (_, first) = block[0];
-        let compile_failure = first == "%%FAIL";
-        let filter_offset = usize::from(compile_failure);
-        // jq's compile-failure form is `%%FAIL`, filter, expected diagnostic;
-        // it deliberately has no input line because compilation stops first.
-        let required = if compile_failure {
-            filter_offset + 2
-        } else {
-            2
+        let (line, filter, input, expected, compile_failure) = match block.as_slice() {
+            [] => return,
+            [(_, "%%FAIL"), (line, filter), expected @ ..] if !expected.is_empty() => {
+                (*line, *filter, "", expected, true)
+            }
+            [(_, "%%FAIL"), ..] | [_] => {
+                malformed = malformed.saturating_add(1);
+                block.clear();
+                return;
+            }
+            [(line, filter), (_, input), expected @ ..] => {
+                (*line, *filter, *input, expected, false)
+            }
         };
-        if block.len() < required {
-            malformed = malformed.saturating_add(1);
-        } else {
-            cases.push(RunTestCase {
-                line: block[filter_offset].0,
-                filter: block[filter_offset].1.to_owned(),
-                input: if compile_failure {
-                    String::new()
-                } else {
-                    block[1].1.to_owned()
-                },
-                expected: block[if compile_failure {
-                    filter_offset + 1
-                } else {
-                    2
-                }..]
-                    .iter()
-                    .map(|(_, value)| (*value).to_owned())
-                    .collect(),
-                compile_failure,
-            });
-        }
+        cases.push(RunTestCase {
+            line,
+            filter: filter.to_owned(),
+            input: input.to_owned(),
+            expected: expected
+                .iter()
+                .map(|(_, value)| (*value).to_owned())
+                .collect(),
+            compile_failure,
+        });
         block.clear();
     };
-    for (index, line) in source.lines().enumerate() {
-        let line_number = index + 1;
+    for (line_number, line) in (1_usize..).zip(source.lines()) {
         if line.trim().is_empty() {
             finish(&mut block);
         } else if !line.trim_start().starts_with('#') {
@@ -440,22 +430,24 @@ fn render_jq_compile_diagnostic(
         construct_context,
     };
     let (start, end, byte_width) = jq_diagnostic_span(&span)?;
-    let line_start = filter[..start].rfind('\n').map_or(0, |index| index + 1);
-    let line_end = filter[start..]
+    let before = filter.get(..start)?;
+    let line_start = before
+        .rfind('\n')
+        .and_then(|index| index.checked_add(1))
+        .unwrap_or(0);
+    let line_end = filter
+        .get(start..)?
         .find('\n')
-        .map_or(filter.len(), |offset| start + offset);
-    let line = filter[..line_start]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1;
-    let column = filter[line_start..start].chars().count() + 1;
+        .and_then(|offset| start.checked_add(offset))
+        .unwrap_or(filter.len());
+    let line = filter.get(..line_start)?.split('\n').count();
+    let column = before.get(line_start..)?.chars().count().checked_add(1)?;
     let width = if byte_width {
         end.min(line_end).saturating_sub(start).max(1)
     } else {
-        filter[start..end.min(line_end)].chars().count().max(1)
+        filter.get(start..end.min(line_end))?.chars().count().max(1)
     };
-    let source_line = &filter[line_start..line_end];
+    let source_line = filter.get(line_start..line_end)?;
     let caret = format!(
         "{}{}",
         " ".repeat(column.saturating_sub(1)),
@@ -486,13 +478,12 @@ fn jq_diagnostic_summary(filter: &str, parts: &JqDiagnosticParts<'_>) -> Option<
         (format!("{filter} is not defined"), name.to_owned())
     } else if *code == "TQ-LEX-STRING-001" && *message == "invalid string escape" {
         let slash = filter.find('\\').unwrap_or(0);
-        let column = filter[..slash].chars().count() + 3;
+        let column = filter.get(..slash)?.chars().count().checked_add(3)?;
         (
             format!("Invalid escape at line 1, column {column} (while parsing '{filter}')"),
             String::new(),
         )
-    } else if object_value.is_some() {
-        let (start, end) = object_value.expect("object context was checked");
+    } else if let Some((start, end)) = *object_value {
         (
             jq_unexpected_literal_summary(filter, start, Some(end)),
             String::new(),
@@ -519,7 +510,7 @@ fn jq_diagnostic_summary(filter: &str, parts: &JqDiagnosticParts<'_>) -> Option<
         && *message == "expected 'then'"
         && (*label_start).is_some_and(|start| start < filter.len())
     {
-        let start = label_start.expect("token label was checked");
+        let start = (*label_start)?;
         (
             format!(
                 "syntax error, unexpected {}, expecting then or '|' or ','",
@@ -664,9 +655,11 @@ fn jq_diagnostic_span(span: &JqDiagnosticSpan<'_>) -> Option<(usize, usize, bool
             start
         };
         if message == "invalid string escape" {
-            let slash = filter[content_start..]
+            let slash = filter
+                .get(content_start..)?
                 .find('\\')
-                .map_or(content_start, |offset| content_start + offset);
+                .and_then(|offset| content_start.checked_add(offset))
+                .unwrap_or(content_start);
             Some((slash, slash.saturating_add(2).min(filter.len())))
         } else {
             Some((
@@ -692,9 +685,10 @@ fn jq_diagnostic_span(span: &JqDiagnosticSpan<'_>) -> Option<(usize, usize, bool
         )
     } else {
         let hint = label_start.unwrap_or(0).min(filter.len());
-        let start = filter[hint..]
+        let start = filter
+            .get(hint..)?
             .find(needle)
-            .map_or_else(|| filter.find(needle), |offset| Some(hint + offset))?;
+            .map_or_else(|| filter.find(needle), |offset| hint.checked_add(offset))?;
         (start, start.saturating_add(needle.len()))
     };
     Some((start, end, byte_width))
@@ -711,12 +705,19 @@ fn jq_unexpected_token_summary(filter: &str, start: usize, end: Option<usize>) -
     let end = end
         .unwrap_or_else(|| start.saturating_add(1))
         .min(filter.len());
-    let token = filter[start..end].chars().next().unwrap_or('\0');
+    let token = filter
+        .split_at(end)
+        .0
+        .split_at(start)
+        .1
+        .chars()
+        .next()
+        .unwrap_or('\0');
     let token = match token {
         ']' | '}' | ')' => "INVALID_CHARACTER".to_owned(),
         character => format!("'{character}'"),
     };
-    let expectation = if filter[..start].trim().is_empty() {
+    let expectation = if filter.split_at(start).0.trim().is_empty() {
         ", expecting end of file"
     } else {
         ""
@@ -728,7 +729,14 @@ fn jq_unexpected_literal_summary(filter: &str, start: usize, end: Option<usize>)
     let end = end
         .unwrap_or_else(|| start.saturating_add(1))
         .min(filter.len());
-    let token = filter[start..end].chars().next().unwrap_or('\0');
+    let token = filter
+        .split_at(end)
+        .0
+        .split_at(start)
+        .1
+        .chars()
+        .next()
+        .unwrap_or('\0');
     format!("syntax error, unexpected '{token}'")
 }
 
@@ -736,7 +744,7 @@ fn jq_unexpected_word_summary(filter: &str, start: usize, end: Option<usize>) ->
     let end = end
         .unwrap_or_else(|| start.saturating_add(1))
         .min(filter.len());
-    let token = &filter[start..end];
+    let token = filter.split_at(end).0.split_at(start).1;
     if token.chars().all(char::is_alphanumeric) {
         token.to_owned()
     } else {
@@ -750,7 +758,7 @@ fn jq_parser_token_name(filter: &str, start: usize, end: Option<usize>) -> Strin
     let end = end
         .unwrap_or_else(|| start.saturating_add(1))
         .min(filter.len());
-    let token = &filter[start..end];
+    let token = filter.split_at(end).0.split_at(start).1;
     if !token.is_empty()
         && token.chars().all(|character| {
             character.is_ascii_digit() || matches!(character, '.' | '-' | '+' | 'e' | 'E')
@@ -769,10 +777,10 @@ fn jq_eof_token_span(filter: &str) -> (usize, usize) {
         return (0, 1);
     };
     if !(last.is_alphanumeric() || matches!(last, '_' | '$')) {
-        return (last_start, last_start + last.len_utf8());
+        return (last_start, filter.len());
     }
     let mut start = last_start;
-    for (index, character) in filter[..last_start].char_indices().rev() {
+    for (index, character) in filter.split_at(last_start).0.char_indices().rev() {
         if character.is_alphanumeric() || matches!(character, '_' | '$') {
             start = index;
         } else {

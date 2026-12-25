@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![allow(missing_docs)]
 
 use std::{
@@ -35,7 +36,7 @@ fn nested_containers_and_arguments_parse_on_one_mebibyte_stack() {
                         "call" => format!("map({query})"),
                         "index" => format!(".[{query}]"),
                         "key" => format!("{{({query}): 0}}"),
-                        _ => unreachable!(),
+                        _ => panic!("unexpected variant in test fixture"),
                     };
                 }
                 parse(&query).expect("nested container query parses");
@@ -58,7 +59,7 @@ fn nested_control_bodies_parse_on_one_mebibyte_stack() {
                     "try" => format!("try ({query}) catch 0"),
                     "label" => format!("label $x | {query}"),
                     "bind" => format!("0 as $x | {query}"),
-                    _ => unreachable!(),
+                    _ => panic!("unexpected variant in test fixture"),
                 };
             }
             parse(&query).expect("nested control query parses");
@@ -415,7 +416,9 @@ fn bounded_parse(name: &str, run: impl FnOnce() + Send + 'static) {
         .stderr(Stdio::inherit())
         .spawn()
         .expect("isolated parser child starts");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(10))
+        .expect("test timeout fits the monotonic clock");
     loop {
         if let Some(status) = child.try_wait().expect("parser child status") {
             assert!(status.success(), "parser child failed: {status}");

@@ -7,12 +7,8 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
-    let mut end = text.len().min(512);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let bounded = &text[..end];
-    let pattern = serde_json::to_string(bounded).expect("JSON string");
+    let (bounded, _) = text.split_at(text.floor_char_boundary(512));
+    let pattern = serde_json::Value::String(bounded.to_owned()).to_string();
     let query = match data.first().copied().unwrap_or_default() % 4 {
         0 => format!("test({pattern})"),
         1 => format!("match({pattern}; \"g\")"),

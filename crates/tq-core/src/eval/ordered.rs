@@ -206,7 +206,10 @@ impl StableSortPipeline {
     #[cold]
     fn reserve_batch_slot(&mut self) -> Result<(), &'static str> {
         let reservation = if self.batch.is_empty() {
-            let slots_in_budget = self.batch_bytes_limit / std::mem::size_of::<Value>();
+            let slots_in_budget = self
+                .batch_bytes_limit
+                .checked_div(std::mem::size_of::<Value>())
+                .unwrap_or(usize::MAX);
             let initial_capacity = self
                 .batch_values_limit
                 .min(slots_in_budget)
@@ -356,9 +359,9 @@ fn stable_merge_cancellable(
         }
         comparisons_until_check = comparisons_until_check.saturating_sub(1);
         if jq_compare(left_value, right_value).is_gt() {
-            merged.push(right.next().expect("right value was peeked"));
+            merged.extend(right.next());
         } else {
-            merged.push(left.next().expect("left value was peeked"));
+            merged.extend(left.next());
         }
     }
     merged.extend(left);
@@ -372,9 +375,9 @@ fn stable_merge(left: Vec<Value>, right: Vec<Value>) -> Vec<Value> {
     let mut right = right.into_iter().peekable();
     while let (Some(left_value), Some(right_value)) = (left.peek(), right.peek()) {
         if jq_compare(left_value, right_value).is_gt() {
-            merged.push(right.next().expect("right value was peeked"));
+            merged.extend(right.next());
         } else {
-            merged.push(left.next().expect("left value was peeked"));
+            merged.extend(left.next());
         }
     }
     merged.extend(left);
@@ -431,6 +434,10 @@ fn ensure_managed_group_projection_size(
     Ok(())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "The projection match keeps all keyed collection modes under the same resource accounting."
+)]
 pub(super) fn project_managed_keyed_values(
     mode: KeyedCollectionMode,
     mut keyed_values: Vec<ManagedKeyedValue>,
@@ -494,6 +501,10 @@ pub(super) fn project_managed_keyed_values(
                 if starts_new_group {
                     groups.push((entry.key, Vec::new()));
                 }
+                #[allow(
+                    clippy::expect_used,
+                    reason = "The first item and every key change create a group before inserting into it."
+                )]
                 let (_, values) = groups.last_mut().expect("group was created");
                 let value_count = values
                     .len()
@@ -565,6 +576,10 @@ pub(super) fn flatten(input: &Value, depth: Option<i64>) -> Result<Value, VmErro
     while let Some((value, depth)) = stack.pop() {
         match value {
             Value::Array(values) if depth != Some(0) => {
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "Negative depths were rejected and this branch excludes zero."
+                )]
                 let next_depth = depth.map(|depth| depth - 1);
                 stack.extend(
                     values

@@ -53,7 +53,8 @@ fn main() -> ExitCode {
         return finish_run(run_internal());
     }
     let options = match options() {
-        Ok(options) => options,
+        Ok(Some(options)) => options,
+        Ok(None) => return ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("tq-bench: {error}");
             return ExitCode::from(2);
@@ -200,7 +201,7 @@ fn run(mut options: Options) -> Result<ExitCode, Box<dyn std::error::Error>> {
             },
             &BTreeMap::new(),
             0,
-        );
+        )?;
         write_report(&options.output, &provisional)?;
         eprintln!("tq-bench: report checkpoint: {}", options.output.display());
     }
@@ -229,11 +230,10 @@ fn run(mut options: Options) -> Result<ExitCode, Box<dyn std::error::Error>> {
                         "campaign work budget exhausted".to_owned()
                     } else if deadline.cancelled() {
                         "cancelled by signal".to_owned()
+                    } else if let Err(error) = &result {
+                        format!("campaign preparation failed: {error}")
                     } else {
-                        format!(
-                            "campaign preparation failed: {}",
-                            result.as_ref().unwrap_err()
-                        )
+                        return Err("missing campaign interruption reason".into());
                     },
                 );
             }
@@ -569,7 +569,7 @@ fn format_row_identity(identity: &PlannedRowIdentity) -> String {
     clippy::too_many_lines,
     reason = "the command-line grammar stays intentionally explicit and dependency-free"
 )]
-fn options() -> Result<Options, Box<dyn std::error::Error>> {
+fn options() -> Result<Option<Options>, Box<dyn std::error::Error>> {
     let mut suite = "natural-corpus".to_owned();
     let mut profile = "standard".to_owned();
     let archive_root = env::var_os("TQ_BENCHMARK_ARCHIVE_ROOT")
@@ -727,7 +727,7 @@ fn options() -> Result<Options, Box<dyn std::error::Error>> {
                 println!(
                     "Usage: tq-bench [--preflight-only] run [--suite natural-corpus|large-input|smoke] [--profile quick|standard|extended] [--output PATH] [--input GEOJSON] [--mode fast|exhaustive] [--sampling quick|screen|compare|extended|catalog] [--case ID] [--adapter ID] [--campaign-budget-seconds N] [--case-budget-seconds N] [--instrument-rss] [--manifest PATH --cache-root PATH --origin refreshed|frozen] [--max-samples N] [--timeout-seconds N] [--rss-limit-bytes N] [--timing-calibration SUMMARY ...] [--baseline PATH --wall-regression-percent N --rss-regression-percent N --minimum-regression-samples N] [--markdown-dir DIRECTORY] [--render-only REPORT... --markdown-dir DIRECTORY]\nNatural-corpus and standard are the defaults; quick and standard default to retained temporary report.json checkpoints. Large-input defaults to JSON adapters and accepts either --input GEOJSON or admitted --manifest paths. Extended large-input adds selected-sort to parse-discard and dead-sort-length."
                 );
-                std::process::exit(0);
+                return Ok(None);
             }
             value => return Err(format!("unknown argument: {value}").into()),
         }
@@ -868,10 +868,7 @@ fn options() -> Result<Options, Box<dyn std::error::Error>> {
                         .join(format!(
                             "tq-bench-{}-{}",
                             std::process::id(),
-                            std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .expect("Unix epoch")
-                                .as_nanos()
+                            jiff::Timestamp::now().as_nanosecond()
                         ))
                         .join("report.json")
                 },
@@ -880,7 +877,7 @@ fn options() -> Result<Options, Box<dyn std::error::Error>> {
         }
         None => archive_root.join(format!(".work/{suite}-{profile}.json")),
     };
-    Ok(Options {
+    Ok(Some(Options {
         suite,
         profile,
         output,
@@ -908,7 +905,7 @@ fn options() -> Result<Options, Box<dyn std::error::Error>> {
             peak_rss_percent,
             minimum_samples,
         },
-    })
+    }))
 }
 
 fn prepare_smoke(examples: &Path) -> Result<PreparedCampaign, Box<dyn std::error::Error>> {
@@ -1148,7 +1145,7 @@ fn prepare_issue5_input_sequence(
                 path.clone(),
                 ArtifactIdentity {
                     path: path.display().to_string(),
-                    bytes: bytes.len() as u64,
+                    bytes: u64::try_from(bytes.len())?,
                     sha256: hex(&Sha256::digest(&bytes)),
                 },
             ),
@@ -1239,8 +1236,8 @@ fn corpus_identity(
     dataset: &PreparedDataset,
     format: &str,
     artifact: &ArtifactIdentity,
-) -> BenchmarkCorpusIdentity {
-    BenchmarkCorpusIdentity {
+) -> Result<BenchmarkCorpusIdentity, String> {
+    Ok(BenchmarkCorpusIdentity {
         origin: dataset.origin.clone(),
         source_id: dataset.source_id.clone(),
         tier: tier_name(dataset.tier).to_owned(),
@@ -1251,12 +1248,12 @@ fn corpus_identity(
             "json-seq" => InputFormat::JsonSequence,
             "csv" => InputFormat::Csv,
             "tsv" => InputFormat::Tsv,
-            _ => unreachable!("prepared format is registered"),
+            _ => return Err(format!("unknown prepared format: {format}")),
         },
         artifact: artifact.clone(),
         logical_records: dataset.logical_records,
         manifest_sha256: dataset.manifest_sha256.clone(),
-    }
+    })
 }
 
 fn family_matches(
@@ -1328,15 +1325,7 @@ fn absolute_identity(path: &Path, mut artifact: ArtifactIdentity) -> ArtifactIde
     artifact.path = path.display().to_string();
     artifact
 }
-fn hex(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
-            use std::fmt::Write as _;
-            write!(out, "{byte:02x}").expect("hex");
-            out
-        })
-}
+use tq_test_support::compatibility::encode_hex as hex;
 
 fn write_report(
     path: &Path,
@@ -1523,7 +1512,7 @@ mod tests {
             file: json_path.clone(),
             artifact: tq_test_support::corpus::ArtifactIdentity {
                 path: "startup.json".to_owned(),
-                bytes: json.len() as u64,
+                bytes: u64::try_from(json.len()).unwrap(),
                 sha256: String::new(),
             },
             document: DocumentIdentity {

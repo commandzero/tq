@@ -298,6 +298,10 @@ impl CompiledFilter<'_> {
         } = output;
         match analysis.selected_plan {
             PlanKind::Transcode => {
+                #[allow(
+                    clippy::expect_used,
+                    reason = "Only analysis with a transcode proof selects this execution plan."
+                )]
                 let proof = analysis
                     .transcode_proof
                     .expect("selected transcode analysis carries a proof");
@@ -321,6 +325,10 @@ impl CompiledFilter<'_> {
                     AutomaticPlan::HybridBlocking(plan) => run_hybrid_filter(
                         options, &plan, &variables, &analysis, stdin, stdout, stderr, capture,
                     ),
+                    #[allow(
+                        clippy::unreachable,
+                        reason = "Automatic selection returns only typed automatic plans."
+                    )]
                     _ => unreachable!("automatic selection returns an automatic typed plan"),
                 }
             }

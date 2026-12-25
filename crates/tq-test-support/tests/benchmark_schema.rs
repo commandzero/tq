@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Benchmark manifest schema and matrix coverage tests.
 
 use std::{collections::BTreeSet, fs, path::Path};

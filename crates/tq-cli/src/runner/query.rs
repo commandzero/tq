@@ -278,10 +278,7 @@ pub(super) fn parse_external_arguments(
     values.insert(Arc::from(INPUT_FILENAME), Value::string(input_filename));
     values.insert(
         Arc::from(INPUT_LINE_NUMBER),
-        Value::Number(
-            Number::parse(if options.null_input { "0" } else { "1" })
-                .expect("an admitted source line number"),
-        ),
+        Value::Number(Number::from_usize(usize::from(!options.null_input))),
     );
     Ok(values)
 }
@@ -313,5 +310,9 @@ fn decode_single_json(bytes: &[u8], identity: &str) -> Result<Value, RunError> {
             message: format!("{identity} requires exactly one JSON value"),
         }));
     }
+    #[allow(
+        clippy::expect_used,
+        reason = "The preceding check requires exactly one document."
+    )]
     Ok(documents.pop().expect("one document").value)
 }

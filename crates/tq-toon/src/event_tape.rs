@@ -128,6 +128,7 @@ pub(crate) struct PreparedTape {
 }
 const SCALAR_HEADER: usize = 10;
 const CHUNK: usize = 64;
+const CHUNK_COUNT: u64 = crate::byte_count(CHUNK);
 const IO_BUFFER_TARGET: usize = 8 * 1024;
 // A std B-tree node has eleven entry slots, a parent/header, and up to twelve
 // child pointers. Charge a whole node per unique member before insertion:
@@ -139,15 +140,11 @@ fn numeric_scratch_bound(value: &str) -> usize {
 }
 fn small_canonical_integer(value: &str) -> bool {
     let bytes = value.as_bytes();
-    let digits = if bytes.first() == Some(&b'-') {
-        &bytes[1..]
-    } else {
-        bytes
-    };
+    let digits = bytes.strip_prefix(b"-").unwrap_or(bytes);
     !digits.is_empty()
         && digits.len() <= 15
         && digits.iter().all(u8::is_ascii_digit)
-        && (digits.len() == 1 || digits[0] != b'0')
+        && (digits.len() == 1 || !digits.starts_with(b"0"))
         && value != "-0"
 }
 
@@ -161,7 +158,7 @@ fn write_spool_counted(
             Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
             Ok(written) => {
                 arena.wrote_spool(u64::try_from(written).map_err(io::Error::other)?);
-                bytes = &bytes[written..];
+                bytes = bytes.get(written..).ok_or(io::ErrorKind::InvalidData)?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -205,7 +202,7 @@ impl PreparedTape {
         let mut charge = self.arena.memory_charge();
         let mut children = Vec::new();
         if kind == ContainerKind::Array {
-            charge.grow(CHUNK * std::mem::size_of::<u64>())?;
+            charge.grow(std::mem::size_of::<[u64; CHUNK]>())?;
             children
                 .try_reserve_exact(CHUNK)
                 .map_err(|_| SpoolError::MemoryLimit)?;
@@ -243,8 +240,8 @@ impl PreparedTape {
             Entry::Vacant(entry) => {
                 parent.charge.grow(
                     entry.key().len().saturating_add(
-                        std::mem::size_of::<Arc<str>>() + 3 * std::mem::size_of::<usize>(),
-                    ) + OBJECT_MEMBER_METADATA_BYTES,
+                        const { std::mem::size_of::<Arc<str>>() + std::mem::size_of::<[usize;3]>() },
+                    ).checked_add(OBJECT_MEMBER_METADATA_BYTES).ok_or(SpoolError::MemoryLimit)?,
                 )?;
                 if parent.ordered_members.len() == parent.ordered_members.capacity() {
                     let previous = parent.ordered_members.capacity();
@@ -321,6 +318,10 @@ impl PreparedTape {
             ScalarToken::Bool(false) => (3, &b""[..], 0),
             ScalarToken::Bool(true) => (4, &b""[..], 0),
             ScalarToken::String(s) => (1, s.as_bytes(), writer::string_quote_mask(s)),
+            #[allow(
+                clippy::unreachable,
+                reason = "The numeric token variant is handled before dispatching fixed scalar encodings."
+            )]
             ScalarToken::Number(_) => unreachable!(),
         };
         self.store_scalar_bytes(tag, data, mask)
@@ -370,12 +371,12 @@ impl PreparedTape {
                         {
                             let actual = memory.capacity().saturating_sub(previous);
                             if actual <= reserved {
-                                self.store_charge.shrink(reserved - actual);
+                                self.store_charge.shrink(reserved.abs_diff(actual));
                                 memory.extend_from_slice(bytes);
                                 self.store_end = end;
                                 return Ok(offset);
                             }
-                            if self.store_charge.grow(actual - reserved).is_ok() {
+                            if self.store_charge.grow(actual.abs_diff(reserved)).is_ok() {
                                 memory.extend_from_slice(bytes);
                                 self.store_end = end;
                                 return Ok(offset);
@@ -422,7 +423,7 @@ impl PreparedTape {
         if bytes.len() > self.write_buffer.capacity() {
             self.flush_writes()?;
             let Store::File(file) = &mut self.store else {
-                unreachable!()
+                return Err(TapeError::Structure("missing file store"));
             };
             if self.file_cursor != Some(self.store_end) {
                 file.file
@@ -431,7 +432,7 @@ impl PreparedTape {
             }
             write_spool_counted(&mut file.file, &self.arena, bytes).map_err(SpoolError::from)?;
         } else {
-            if self.write_buffer.len() + bytes.len() > self.write_buffer.capacity() {
+            if buffered > self.write_buffer.capacity() {
                 self.flush_writes()?;
             }
             self.write_buffer.extend_from_slice(bytes);
@@ -465,8 +466,10 @@ impl PreparedTape {
         if self.write_buffer.is_empty() {
             return Ok(());
         }
-        let start = self.store_end
-            - u64::try_from(self.write_buffer.len()).map_err(|_| SpoolError::Limit)?;
+        let start = self
+            .store_end
+            .checked_sub(crate::byte_count(self.write_buffer.len()))
+            .ok_or(SpoolError::Limit)?;
         let Store::File(file) = &mut self.store else {
             return Ok(());
         };
@@ -510,20 +513,27 @@ impl PreparedTape {
                         )
                         .ok_or(SpoolError::Limit)?;
                     if let Some(start) = self.read_cache_at.filter(|s| at >= *s && at < cache_end) {
-                        let from = usize::try_from(at - start).map_err(|_| SpoolError::Limit)?;
-                        let n = (out.len() - copied).min(self.read_cache.len() - from);
-                        out[copied..copied + n].copy_from_slice(&self.read_cache[from..from + n]);
-                        copied += n;
+                        let from =
+                            usize::try_from(at.abs_diff(start)).map_err(|_| SpoolError::Limit)?;
+                        let dest = out.split_at_mut(copied).1;
+                        let source = self.read_cache.split_at(from).1;
+                        let n = dest.len().min(source.len());
+                        dest.split_at_mut(n).0.copy_from_slice(source.split_at(n).0);
+                        copied = copied.checked_add(n).ok_or(SpoolError::Limit)?;
                         continue;
                     }
                     let cap = self.read_cache.capacity();
                     let cache_start = if cap == 0 {
                         at
                     } else {
-                        at - at % u64::try_from(cap).map_err(|_| SpoolError::Limit)?
+                        at.checked_sub(
+                            at.checked_rem(crate::byte_count(cap))
+                                .ok_or(SpoolError::Limit)?,
+                        )
+                        .ok_or(SpoolError::Limit)?
                     };
                     let Store::File(file) = &mut self.store else {
-                        unreachable!()
+                        return Err(TapeError::Structure("missing file store"));
                     };
                     if self.file_cursor != Some(cache_start) {
                         file.file
@@ -531,9 +541,9 @@ impl PreparedTape {
                             .map_err(SpoolError::from)?;
                     }
                     if cap == 0 {
-                        let n = out.len() - copied;
+                        let n = out.len().abs_diff(copied);
                         file.file
-                            .read_exact(&mut out[copied..])
+                            .read_exact(out.split_at_mut(copied).1)
                             .map_err(SpoolError::from)?;
                         self.file_cursor = Some(
                             at.checked_add(u64::try_from(n).map_err(|_| SpoolError::Limit)?)
@@ -572,9 +582,11 @@ impl PreparedTape {
             ContainerKind::Array => {
                 if parent.children.len() == parent.children.capacity() {
                     let additional = parent.children.capacity().max(CHUNK);
-                    parent
-                        .charge
-                        .grow(additional * std::mem::size_of::<u64>())?;
+                    parent.charge.grow(
+                        additional
+                            .checked_mul(std::mem::size_of::<u64>())
+                            .ok_or(SpoolError::MemoryLimit)?,
+                    )?;
                     parent
                         .children
                         .try_reserve_exact(additional)
@@ -611,15 +623,31 @@ impl PreparedTape {
                 .map_err(|_| SpoolError::Limit)?
                 .to_le_bytes(),
         );
-        for (i, c) in parent.children.drain(..).enumerate() {
-            record[9 + i * 8..17 + i * 8].copy_from_slice(&c.to_le_bytes());
+        let used = length
+            .checked_mul(8)
+            .and_then(|n| n.checked_add(9))
+            .ok_or(SpoolError::Limit)?;
+        let record = record
+            .get_mut(..used)
+            .ok_or(TapeError::Structure("array chunk too large"))?;
+        for (slot, child) in record
+            .split_at_mut(9)
+            .1
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(parent.children.drain(..))
+        {
+            slot.copy_from_slice(&child.to_le_bytes());
         }
-        let at = self.append(&record[..9 + length * 8])?;
+        let at = self.append(record)?;
         if parent.chunks.len() == parent.chunks.capacity() {
             let additional = parent.chunks.capacity().max(1);
-            parent
-                .charge
-                .grow(additional * std::mem::size_of::<u64>())?;
+            parent.charge.grow(
+                additional
+                    .checked_mul(std::mem::size_of::<u64>())
+                    .ok_or(SpoolError::MemoryLimit)?,
+            )?;
             parent
                 .chunks
                 .try_reserve_exact(additional)
@@ -703,7 +731,7 @@ impl PreparedTape {
             return Err(TapeError::Structure("not array"));
         }
         let mut b = [0u8; 8];
-        self.read_at(index + 9, &mut b)?;
+        self.read_at(index.checked_add(9).ok_or(SpoolError::Limit)?, &mut b)?;
         let chunks = u64::from_le_bytes(b);
         let size = usize::try_from(chunks).map_err(|_| SpoolError::Limit)?;
         let bytes = size
@@ -716,19 +744,22 @@ impl PreparedTape {
         offsets
             .try_reserve_exact(size)
             .map_err(|_| SpoolError::MemoryLimit)?;
-        let mut pos = index + 17;
+        let mut pos = index.checked_add(17).ok_or(SpoolError::Limit)?;
         let mut start = 0usize;
         let mut buffer = [0u8; CHUNK * 8];
         while start < size {
-            let items = (size - start).min(CHUNK);
-            let length = items * 8;
-            self.read_at(pos, &mut buffer[..length])?;
-            let (records, _) = buffer[..length].as_chunks::<8>();
+            let items = size.abs_diff(start).min(CHUNK);
+            let length = items.checked_mul(8).ok_or(SpoolError::Limit)?;
+            let chunk = buffer.split_at_mut(length).0;
+            self.read_at(pos, chunk)?;
+            let (records, _) = chunk.as_chunks::<8>();
             for raw in records {
                 offsets.push(u64::from_le_bytes(*raw));
             }
-            start += items;
-            pos += length as u64;
+            start = start.checked_add(items).ok_or(SpoolError::Limit)?;
+            pos = pos
+                .checked_add(crate::byte_count(length))
+                .ok_or(SpoolError::Limit)?;
         }
         Ok(ArrayCursor {
             count,
@@ -746,25 +777,36 @@ impl PreparedTape {
         if position >= cursor.count {
             return Err(TapeError::Structure("array index invalid"));
         }
-        let chunk_index =
-            usize::try_from(position / CHUNK as u64).map_err(|_| SpoolError::Limit)?;
+        let chunk_index = usize::try_from(position / CHUNK_COUNT).map_err(|_| SpoolError::Limit)?;
         let chunk = *cursor
             .offsets
             .get(chunk_index)
             .ok_or(TapeError::Structure("array chunk invalid"))?;
         if cursor.cached_chunk != Some(chunk_index) {
-            let chunk_start =
-                u64::try_from(chunk_index).map_err(|_| SpoolError::Limit)? * CHUNK as u64;
-            let items = usize::try_from((cursor.count - chunk_start).min(CHUNK as u64))
-                .map_err(|_| SpoolError::Limit)?;
-            self.read_at(chunk + 9, &mut cursor.cache[..items * 8])?;
+            let chunk_start = position
+                .checked_sub(position % CHUNK_COUNT)
+                .ok_or(SpoolError::Limit)?;
+            let items = usize::try_from(
+                cursor
+                    .count
+                    .checked_sub(chunk_start)
+                    .ok_or(SpoolError::Limit)?
+                    .min(CHUNK_COUNT),
+            )
+            .map_err(|_| SpoolError::Limit)?;
+            let bytes = items.checked_mul(8).ok_or(SpoolError::Limit)?;
+            self.read_at(
+                chunk.checked_add(9).ok_or(SpoolError::Limit)?,
+                cursor.cache.split_at_mut(bytes).0,
+            )?;
             cursor.cached_chunk = Some(chunk_index);
         }
-        let within = usize::try_from(position % CHUNK as u64).map_err(|_| SpoolError::Limit)? * 8;
+        let within = usize::try_from(position % CHUNK_COUNT).map_err(|_| SpoolError::Limit)?;
+        let (records, _) = cursor.cache.as_chunks::<8>();
         Ok(u64::from_le_bytes(
-            cursor.cache[within..within + 8]
-                .try_into()
-                .map_err(|_| TapeError::Structure("invalid array child"))?,
+            *records
+                .get(within)
+                .ok_or(TapeError::Structure("invalid array child"))?,
         ))
     }
     pub(crate) fn ordered_object_children(
@@ -804,20 +846,22 @@ impl PreparedTape {
                 if self.scratch.len() < CHUNK {
                     let previous = self.scratch.capacity();
                     if previous < CHUNK {
-                        self.scratch_charge.grow(CHUNK - previous)?;
+                        self.scratch_charge.grow(CHUNK.abs_diff(previous))?;
                         if self
                             .scratch
-                            .try_reserve_exact(CHUNK - self.scratch.len())
+                            .try_reserve_exact(CHUNK.abs_diff(self.scratch.len()))
                             .is_err()
                         {
-                            self.scratch_charge.shrink(CHUNK - previous);
+                            self.scratch_charge.shrink(CHUNK.abs_diff(previous));
                             return Err(SpoolError::MemoryLimit.into());
                         }
                         let actual = self.scratch.capacity().saturating_sub(previous);
-                        if actual < CHUNK - previous {
-                            self.scratch_charge.shrink(CHUNK - previous - actual);
-                        } else if actual > CHUNK - previous {
-                            self.scratch_charge.grow(actual - (CHUNK - previous))?;
+                        if actual < CHUNK.abs_diff(previous) {
+                            self.scratch_charge
+                                .shrink(CHUNK.abs_diff(previous).abs_diff(actual));
+                        } else if actual > CHUNK.abs_diff(previous) {
+                            self.scratch_charge
+                                .grow(actual.abs_diff(CHUNK.abs_diff(previous)))?;
                         }
                     }
                     self.scratch.resize(CHUNK, 0);
@@ -826,10 +870,10 @@ impl PreparedTape {
                 let comparison = (|| -> Result<bool, TapeError> {
                     let mut compared = 0u64;
                     while compared < length {
-                        let amount = usize::try_from((length - compared).min(CHUNK as u64))
+                        let amount = usize::try_from((length.abs_diff(compared)).min(CHUNK_COUNT))
                             .map_err(|_| SpoolError::Limit)?;
                         let at = pos.checked_add(compared).ok_or(SpoolError::Limit)?;
-                        self.read_at(at, &mut scratch[..amount])?;
+                        self.read_at(at, scratch.split_at_mut(amount).0)?;
                         let start = usize::try_from(compared).map_err(|_| SpoolError::Limit)?;
                         let end = start.checked_add(amount).ok_or(SpoolError::Limit)?;
                         let expected = field
@@ -837,7 +881,7 @@ impl PreparedTape {
                             .as_bytes()
                             .get(start..end)
                             .ok_or(TapeError::Structure("record range invalid"))?;
-                        if scratch[..amount] != *expected {
+                        if scratch.split_at(amount).0 != expected {
                             return Ok(false);
                         }
                         compared = compared
@@ -861,6 +905,10 @@ impl PreparedTape {
     }
     fn object_cursor(&self, index: u64, count: u64) -> Result<ObjectCursor, TapeError> {
         let mut charge = self.arena.memory_charge();
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "The fixed sizes of a cursor, entry and eight-byte buffer fit in a machine word."
+        )]
         charge.grow(
             std::mem::size_of::<ObjectCursor>()
                 + std::mem::size_of::<Option<ObjectEntry>>()
@@ -890,7 +938,7 @@ impl PreparedTape {
         self.read_at(child_at, &mut raw)?;
         let child = u64::from_le_bytes(raw);
         cursor.next = child_at.checked_add(8).ok_or(SpoolError::Limit)?;
-        cursor.remaining -= 1;
+        cursor.remaining = cursor.remaining.checked_sub(1).ok_or(SpoolError::Limit)?;
         Ok(Some(ObjectEntry {
             key_at,
             key_bytes,
@@ -937,20 +985,22 @@ impl PreparedTape {
         let size = usize::try_from(n).map_err(|_| SpoolError::Limit)?;
         let mut charge = self.arena.memory_charge();
         charge.grow(size.saturating_mul(std::mem::size_of::<(String, u64)>()))?;
-        let mut pos = index + 9;
+        let mut pos = index.checked_add(9).ok_or(SpoolError::Limit)?;
         let mut out = Vec::with_capacity(size);
         for _ in 0..n {
             let mut b = [0; 8];
             self.read_at(pos, &mut b)?;
-            pos += 8;
+            pos = pos.checked_add(8).ok_or(SpoolError::Limit)?;
             let len = usize::try_from(u64::from_le_bytes(b)).map_err(|_| SpoolError::Limit)?;
             charge.grow(len)?;
             let mut k = vec![0; len];
             self.read_at(pos, &mut k)?;
-            pos += len as u64;
+            pos = pos
+                .checked_add(crate::byte_count(len))
+                .ok_or(SpoolError::Limit)?;
             let mut child = [0; 8];
             self.read_at(pos, &mut child)?;
-            pos += 8;
+            pos = pos.checked_add(8).ok_or(SpoolError::Limit)?;
             out.push((
                 String::from_utf8(k).map_err(|_| TapeError::Structure("invalid key utf8"))?,
                 u64::from_le_bytes(child),
@@ -975,7 +1025,7 @@ impl PreparedTape {
         }
         let mut m = [0];
         if tag == 1 {
-            self.read_at(index + 9, &mut m)?;
+            self.read_at(index.checked_add(9).ok_or(SpoolError::Limit)?, &mut m)?;
         }
         if self.scratch.is_empty() && matches!(tag, 1 | 2) {
             self.scratch_charge.grow(4096)?;
@@ -985,7 +1035,9 @@ impl PreparedTape {
         let result = tape_scalar::write_scalar_range(
             &mut RangeReader {
                 tape: self,
-                at: index + SCALAR_HEADER as u64,
+                at: index
+                    .checked_add(crate::byte_count(SCALAR_HEADER))
+                    .ok_or(SpoolError::Limit)?,
                 left: len,
             },
             &mut scratch,
@@ -1023,10 +1075,16 @@ impl Read for RangeReader<'_> {
             .len()
             .min(usize::try_from(self.left).unwrap_or(usize::MAX));
         self.tape
-            .read_at(self.at, &mut b[..n])
+            .read_at(self.at, b.split_at_mut(n).0)
             .map_err(|error| io::Error::other(error.to_string()))?;
-        self.at += n as u64;
-        self.left -= n as u64;
+        self.at = self
+            .at
+            .checked_add(crate::byte_count(n))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        self.left = self
+            .left
+            .checked_sub(crate::byte_count(n))
+            .ok_or(io::ErrorKind::InvalidData)?;
         Ok(n)
     }
 }

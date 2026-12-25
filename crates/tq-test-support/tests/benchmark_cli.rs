@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![allow(missing_docs)]
 
 use std::{
@@ -83,7 +84,7 @@ fn render_only_succeeds_for_historical_failed_reports() {
         let status_name = match status {
             "observed-failures" => "ObservedFailures",
             "regression" => "Regression",
-            _ => unreachable!("test status should be known"),
+            _ => panic!("test status should be known"),
         };
         assert!(rendered.contains(status_name));
     }
@@ -389,7 +390,7 @@ fn quick_uses_standard_sources_and_one_measured_invocation_per_row() {
                 .as_array()
                 .expect("instrumented")
                 .as_slice(),
-            [] as [serde_json::Value; 0]
+            <[serde_json::Value; 0]>::default()
         );
     }
     for row in standard["cases"].as_array().expect("standard rows") {
@@ -950,7 +951,7 @@ fn artifact_identity(path: &str, file: &Path) -> tq_test_support::corpus::Artifa
     let digest = Sha256::digest(&bytes);
     tq_test_support::corpus::ArtifactIdentity {
         path: path.to_owned(),
-        bytes: bytes.len() as u64,
+        bytes: u64::try_from(bytes.len()).unwrap(),
         sha256: digest
             .iter()
             .fold(String::with_capacity(64), |mut hex, byte| {
@@ -1202,7 +1203,9 @@ fn signal_cancellation_keeps_the_last_completed_row() {
         .stderr(Stdio::null())
         .spawn()
         .expect("start campaign");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(15))
+        .expect("test timeout fits the monotonic clock");
     while !directory.path().join("child.pid").is_file() {
         assert!(Instant::now() < deadline, "slow adapter did not start");
         std::thread::sleep(Duration::from_millis(10));

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Reproducible Unicode and tiny-chunk profile round trips.
 
 use std::io::{self, Read};
@@ -29,7 +31,7 @@ fn delimited_property_unicode_strings_round_trip_under_chunking() {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
-            if let Some(character) = char::from_u32((seed % 0x11_0000) as u32) {
+            if let Some(character) = char::from_u32(u32::try_from(seed % 0x11_0000).unwrap()) {
                 text.push(character);
             }
         }

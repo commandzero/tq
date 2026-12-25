@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Sampling-loop enforcement of correctness gates.
 
 #![cfg(unix)]
@@ -765,7 +767,9 @@ fn pid_is_alive(pid: i32) -> bool {
 }
 
 fn wait_until_gone(pid: i32) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(5))
+        .expect("test timeout fits the monotonic clock");
     while pid_is_alive(pid) {
         assert!(
             Instant::now() < deadline,

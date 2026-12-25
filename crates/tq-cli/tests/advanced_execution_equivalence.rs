@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Advanced manual programs must retain process contracts across plan modes.
 
 use std::io::Cursor;

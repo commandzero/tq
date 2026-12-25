@@ -94,17 +94,20 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         Duration::from_secs(5),
         &approvals,
     )?;
-    report["captured_at"] = Value::String(jiff::Timestamp::now().to_string());
-    report["generated_at"] = report["captured_at"].clone();
-    report["reference_pin"] = serde_json::json!({
+    let captured_at = Value::String(jiff::Timestamp::now().to_string());
+    let fields = report.as_object_mut().ok_or("expected report object")?;
+    fields.insert("captured_at".into(), captured_at.clone());
+    fields.insert("generated_at".into(), captured_at);
+    let reference_pin = serde_json::json!({
         "source_inventory_sha256": pin.source_inventory_sha256,
         "target": manual_host_target(),
         "source_checkout_verified": source_root.is_some(),
-        "execution": report["reference_execution"],
+        "execution": fields.get("reference_execution"),
     });
+    fields.insert("reference_pin".into(), reference_pin);
     write_reports(&destination, &report)?;
     write_markdown_sections(&markdown_destination, &report, &reviews)?;
-    println!("{}", serde_json::to_string_pretty(&report["summary"])?);
+    println!("{}", serde_json::to_string_pretty(&report.get("summary"))?);
     validate_written_report(
         &root,
         &report,
@@ -261,7 +264,12 @@ fn section_reports(
         let ledger = tq_test_support::compatibility::read_manual_ledger(&path)?;
         let mut ids = BTreeSet::new();
         for field in ["examples", "coverage_notes", "coverage_evidence"] {
-            for row in ledger[field].as_array().into_iter().flatten() {
+            for row in ledger
+                .get(field)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 for key in ["case_id", "evidence_case_id"] {
                     if let Some(id) = row[key].as_str() {
                         ids.insert(id.to_owned());
@@ -269,8 +277,9 @@ fn section_reports(
                 }
             }
         }
-        for requirement in completeness["requirements"]
-            .as_array()
+        for requirement in completeness
+            .get("requirements")
+            .and_then(Value::as_array)
             .into_iter()
             .flatten()
         {
@@ -302,7 +311,10 @@ fn section_reports(
             .and_then(|stem| stem.to_str())
             .ok_or("invalid section name")?;
         let mut section = report.clone();
-        section["cases"] = Value::Array(selected);
+        section
+            .as_object_mut()
+            .ok_or("expected section object")?
+            .insert("cases".into(), Value::Array(selected));
         summarize_manual_comparison(&mut section)?;
         sections.insert(name.to_owned(), section);
     }
@@ -377,13 +389,16 @@ fn write_markdown_sections(
     overview.truncate(cases_start);
     overview = nest_generated_results(&overview);
     overview.push_str("\n### Sections\n\nEach page uses the matching case collection in tests/compatibility/reviews/jq-manual, including witnesses assigned to that collection by completeness.toon. Cases linked by multiple collections appear in each page; the totals above count each case once. Inventory and execution metadata do not create case pages.\n\n");
-    for (position, (name, section)) in sections.iter().enumerate() {
+    for (position, (name, section)) in (1_usize..).zip(&sections) {
+        let cases = section
+            .pointer("/summary/cases")
+            .ok_or("missing section count")?;
         writeln!(
             overview,
             "{}. [{name}]({name}.md): {} case{}",
-            position + 1,
-            section["summary"]["cases"],
-            plural_suffix(&section["summary"]["cases"])
+            position,
+            cases,
+            plural_suffix(cases)
         )?;
     }
     overview.push_str("\n### Regenerate\n\nRun from the repository root. The comparison binary runs separately from the default test suite.\n\n    cargo run -p tq-test-support --bin tq-manual-compare -- target/manual-comparison.toon\n\nTo render the saved observations without running the tools again:\n\n    cargo run -p tq-test-support --bin tq-manual-compare -- --render-only target/manual-comparison.toon\n");
@@ -432,9 +447,13 @@ fn validate_tool_metadata(report: &Value) -> Result<(), Box<dyn std::error::Erro
         {
             return Err("measured tool lacks version".into());
         }
-        if tool["executable"]["sha256"].as_str().is_none_or(|sha256| {
-            sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
-        }) {
+        if tool
+            .pointer("/executable/sha256")
+            .and_then(Value::as_str)
+            .is_none_or(|sha256| {
+                sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        {
             return Err("measured tool lacks valid SHA-256 executable identity".into());
         }
     }
@@ -442,6 +461,35 @@ fn validate_tool_metadata(report: &Value) -> Result<(), Box<dyn std::error::Erro
         return Err("manual report requires exactly one measured jq and tq".into());
     }
     Ok(())
+}
+
+fn tool_binaries(
+    tools: &[Value],
+) -> Result<serde_json::Map<String, Value>, Box<dyn std::error::Error>> {
+    let mut binaries = serde_json::Map::new();
+    for name in ["tq", "jq", "yq", "helper"] {
+        binaries.insert(
+            name.to_owned(),
+            serde_json::json!({
+                "version": null,
+                "sha256": null,
+                "identity_status": "not-recorded"
+            }),
+        );
+    }
+
+    for tool in tools {
+        let name = tool["tool"].as_str().ok_or("missing tool name")?;
+        binaries.insert(
+            name.to_owned(),
+            serde_json::json!({
+                "version": tool["version"],
+                "sha256": tool.pointer("/executable/sha256"),
+                "identity_status": "measured"
+            }),
+        );
+    }
+    Ok(binaries)
 }
 
 fn bind_benchmark_runs(
@@ -463,30 +511,11 @@ fn bind_benchmark_runs(
             .0;
         (yaml_serde::from_str::<Value>(frontmatter)?, Some(document))
     };
-    let mut binaries = serde_json::Map::new();
-    for name in ["tq", "jq", "yq", "helper"] {
-        binaries.insert(
-            name.to_owned(),
-            serde_json::json!({
-                "version": null,
-                "sha256": null,
-                "identity_status": "not-recorded"
-            }),
-        );
-    }
-    for tool in report["tools"].as_array().expect("validated tools") {
-        let name = tool["tool"].as_str().expect("validated name");
-        binaries.insert(
-            name.to_owned(),
-            serde_json::json!({
-                "version": tool["version"],
-                "sha256": tool["executable"]["sha256"],
-                "identity_status": "measured"
-            }),
-        );
-    }
-    let tools = report["tools"].as_array().expect("validated tools");
-    let target = report["reference_execution"]["target"].as_str();
+    let tools = report["tools"].as_array().ok_or("missing tools")?;
+    let binaries = tool_binaries(tools)?;
+    let target = report
+        .pointer("/reference_execution/target")
+        .and_then(Value::as_str);
     let runs = value
         .as_object_mut()
         .ok_or("frontmatter must be a mapping")?
@@ -499,9 +528,14 @@ fn bind_benchmark_runs(
             && run["captured_at"].as_str() == captured_at
             && run["target"].as_str() == target
             && tools.iter().all(|tool| {
-                let name = tool["tool"].as_str().expect("validated name");
-                run["binaries"][name]["version"] == tool["version"]
-                    && run["binaries"][name]["sha256"] == tool["executable"]["sha256"]
+                let Some(name) = tool["tool"].as_str() else {
+                    return false;
+                };
+                let Some(binary) = run["binaries"].get(name) else {
+                    return false;
+                };
+                binary.get("version") == tool.get("version")
+                    && binary.get("sha256") == tool.pointer("/executable/sha256")
             })
     });
     if let Some(existing) = existing {
@@ -509,10 +543,10 @@ fn bind_benchmark_runs(
             .as_object_mut()
             .ok_or("benchmark binaries must be a mapping")?;
         for (name, binary) in binaries {
-            if binary["identity_status"] == "measured" {
+            if binary.get("identity_status").and_then(Value::as_str) == Some("measured") {
                 if let Some(Value::Object(fields)) = existing_binaries.get_mut(&name) {
                     let Value::Object(current) = binary else {
-                        unreachable!("constructed binary mapping")
+                        return Err("expected binary mapping".into());
                     };
                     fields.extend(current);
                 } else {
@@ -624,6 +658,10 @@ fn markdown_path(path: &std::path::Path) -> String {
             '\\' => escaped.push_str("%5C"),
             character if character.is_whitespace() => {
                 for byte in character.to_string().as_bytes() {
+                    #[allow(
+                        clippy::expect_used,
+                        reason = "The formatters only write primitive fields into a String, whose fmt::Write implementation cannot fail."
+                    )]
                     write!(escaped, "%{byte:02X}").expect("write URL escape");
                 }
             }
@@ -674,25 +712,21 @@ fn replace_generated(
         return Err(format!("malformed generated markers in {section}.md").into());
     }
     if generated.is_empty() {
-        let Some(start) = document.find(GENERATED_START) else {
+        let Some((prefix, rest)) = document.split_once(GENERATED_START) else {
             return Ok(document.to_owned());
         };
-        let end = start
-            + document[start..]
-                .find(GENERATED_END)
-                .ok_or("generated end marker not found")?
-            + GENERATED_END.len();
-        return Ok(format!("{}{}", &document[..start], &document[end..]));
+        let (_, suffix) = rest
+            .split_once(GENERATED_END)
+            .ok_or("generated end marker not found")?;
+        return Ok(format!("{prefix}{suffix}"));
     }
     let block = format!("{GENERATED_START} section={section} -->\n{generated}\n{GENERATED_END}");
     let document = document.trim_end();
-    let (prefix, suffix) = if let Some(start) = document.find(GENERATED_START) {
-        let end = start
-            + document[start..]
-                .find(GENERATED_END)
-                .ok_or("generated end marker not found")?
-            + GENERATED_END.len();
-        (&document[..start], &document[end..])
+    let (prefix, suffix) = if let Some((prefix, rest)) = document.split_once(GENERATED_START) {
+        let (_, suffix) = rest
+            .split_once(GENERATED_END)
+            .ok_or("generated end marker not found")?;
+        (prefix, suffix)
     } else {
         (document, "")
     };
@@ -843,6 +877,10 @@ fn render(report: &Value) -> Result<String, Box<dyn std::error::Error>> {
             let jq = counts.and_then(|value| value["jq"].as_u64());
             let json = counts.and_then(|value| value["json"].as_u64());
             let toon = counts.and_then(|value| value["toon"].as_u64());
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "The difference of two u64 counts lies strictly within i128."
+            )]
             let diff = toon
                 .zip(json)
                 .map(|(toon, json)| i128::from(toon) - i128::from(json));
@@ -877,11 +915,11 @@ fn render_differences(
     if differences.peek().is_none() {
         output.push_str("No differences.\n");
     }
-    for (position, row) in differences.enumerate() {
+    for (position, row) in (1_usize..).zip(differences) {
         writeln!(
             output,
             "{}. `{}`: {}",
-            position + 1,
+            position,
             row["id"].as_str().ok_or("missing ID")?,
             difference_summary(row).ok_or("missing reason")?
         )?;
@@ -915,19 +953,29 @@ fn difference_summary(row: &Value) -> Option<&str> {
             _ => None,
         };
         if let Some((jq, tq, summary)) = known_math
-            && single_number_is(&row["jq"]["results"], jq)
-            && single_number_is(&row["tq"]["results"], tq)
+            && row
+                .pointer("/jq/results")
+                .is_some_and(|results| single_number_is(results, jq))
+            && row
+                .pointer("/tq/results")
+                .is_some_and(|results| single_number_is(results, tq))
         {
             return Some(summary);
         }
         if row["id"] == "manual.invoking.run-tests"
-            && let Some(jq) = row["jq"]["stdout_hex"].as_str().and_then(decode_hex)
-            && let Some(tq) = row["tq"]["stdout_hex"].as_str().and_then(decode_hex)
-            && jq.starts_with(&tq)
+            && let Some(jq) = row
+                .pointer("/jq/stdout_hex")
+                .and_then(Value::as_str)
+                .and_then(decode_hex)
+            && let Some(tq) = row
+                .pointer("/tq/stdout_hex")
+                .and_then(Value::as_str)
+                .and_then(decode_hex)
+            && let Some(extra) = jq.strip_prefix(tq.as_slice())
             && tq.starts_with(
                 b"Test #1: '.' at line number 2\n1 of 1 tests passed (0 malformed, 0 skipped)\n",
             )
-            && (jq[tq.len()..].starts_with(b"Test jq_") || jq[tq.len()..].starts_with(b"Test jq "))
+            && (extra.starts_with(b"Test jq_") || extra.starts_with(b"Test jq "))
         {
             return Some(
                 "jq prints extra internal self-test messages; both tools pass the supplied test and exit 0.",
@@ -946,22 +994,11 @@ fn clean_observation(observation: &Value) -> bool {
 }
 
 fn single_number_is(results: &Value, expected: &str) -> bool {
-    results.as_array().is_some_and(|values| {
-        values.len() == 1
-            && values[0]
-                .as_number()
-                .is_some_and(|number| number.to_string() == expected)
-    })
+    matches!(results.as_array().map(Vec::as_slice), Some([Value::Number(number)]) if number.to_string()==expected)
 }
 
 fn markdown_case(row: &Value) -> String {
-    let mut output = String::new();
-    writeln!(
-        output,
-        "# input\n{}\n",
-        row["input"].as_str().unwrap_or("jq")
-    )
-    .expect("write input invocation");
+    let mut output = format!("# input\n{}\n\n", row["input"].as_str().unwrap_or("jq"));
     output.push_str(&markdown_outputs(row));
     output
 }
@@ -998,6 +1035,10 @@ fn markdown_outputs(row: &Value) -> String {
         if index > 0 {
             output.push('\n');
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "The formatters only write primitive fields into a String, whose fmt::Write implementation cannot fail."
+        )]
         writeln!(output, "# {label}").expect("write output label");
         output.push_str(&render_output(row, key));
         if !output.ends_with('\n') {
@@ -1008,8 +1049,9 @@ fn markdown_outputs(row: &Value) -> String {
 }
 
 fn output_is_sequence(row: &Value, key: &str) -> bool {
-    row[key]["stdout_hex"]
-        .as_str()
+    row.get(key)
+        .and_then(|tool| tool.get("stdout_hex"))
+        .and_then(Value::as_str)
         .is_some_and(|hex| hex.starts_with("1e"))
 }
 
@@ -1044,6 +1086,10 @@ fn render_output(row: &Value, key: &str) -> String {
 }
 
 fn markdown_code_block(text: &str) -> String {
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "A run of backticks is at most the allocated text length, bounded by isize::MAX."
+    )]
     let fence_length = text
         .lines()
         .map(|line| {
@@ -1087,28 +1133,37 @@ fn format_percent(percent: Option<f64>) -> String {
 }
 
 fn decode_hex(hex: &str) -> Option<Vec<u8>> {
-    (0..hex.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(hex.get(index..index + 2)?, 16).ok())
+    hex.as_bytes()
+        .chunks(2)
+        .map(|chunk| {
+            let pair: &[u8; 2] = chunk.try_into().ok()?;
+            u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()
+        })
         .collect()
 }
 
 fn display_bytes(bytes: &[u8]) -> String {
     let Ok(text) = String::from_utf8(bytes.to_vec()) else {
-        return bytes.iter().fold(
-            String::with_capacity(bytes.len() * 4),
-            |mut output, byte| {
-                write!(output, "\\x{byte:02x}").expect("write byte escape");
-                output
-            },
-        );
+        let mut output = String::new();
+        for byte in bytes {
+            #[allow(
+                clippy::expect_used,
+                reason = "Hex formatting a byte into String cannot fail."
+            )]
+            write!(output, "\\x{byte:02x}").expect("write byte escape");
+        }
+        return output;
     };
     let mut output = String::new();
     for character in text.chars() {
         match character {
             '\n' | '\r' | '\t' => output.push(character),
             character if character.is_control() => {
-                write!(output, "\\x{:02x}", character as u32).expect("write control byte");
+                #[allow(
+                    clippy::expect_used,
+                    reason = "The formatters only write primitive fields into a String, whose fmt::Write implementation cannot fail."
+                )]
+                write!(output, "\\x{:02x}", u32::from(character)).expect("write control byte");
             }
             character => output.push(character),
         }

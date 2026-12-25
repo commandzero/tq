@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public CLI contracts for composed input, effects, regex callbacks, and termination.
 
 use std::{
@@ -30,7 +32,9 @@ fn run_json(query: &str, input: &[u8], extra: &[&str]) -> Output {
 }
 
 fn wait_output_with_deadline(mut child: Child, timeout: Duration) -> Output {
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .expect("test timeout fits the monotonic clock");
     loop {
         if child.try_wait().expect("poll tq").is_some() {
             return child.wait_with_output().expect("collect tq output");
@@ -46,7 +50,9 @@ fn wait_output_with_deadline(mut child: Child, timeout: Duration) -> Output {
 
 #[cfg(unix)]
 fn wait_status_with_deadline(child: &mut Child, timeout: Duration) -> std::process::ExitStatus {
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .expect("test timeout fits the monotonic clock");
     loop {
         if let Some(status) = child.try_wait().expect("poll tq") {
             return status;
@@ -73,7 +79,7 @@ fn composed_filter_parameter_consumes_each_shared_input_once() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"[11,2,3]\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -148,7 +154,7 @@ fn composed_regex_replacement_keeps_value_scope_and_all_results() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"[\"a!\",\"b!\"]\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -160,7 +166,7 @@ fn composed_halt_is_not_catchable_and_abandons_later_results() {
     );
     assert!(output.status.success());
     assert_eq!(output.stdout, b"\"before\"\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -191,7 +197,7 @@ fn first_composed_branch_skips_late_effects() {
     );
     assert!(output.status.success());
     assert_eq!(output.stdout, b"\"first\"\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }
 
 #[cfg(unix)]
@@ -243,5 +249,5 @@ fn live_first_composed_filter_emits_before_input_eof() {
         .read_to_end(&mut stderr)
         .expect("read live stderr");
     assert!(status.success());
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stderr, <[u8; 0]>::default());
 }

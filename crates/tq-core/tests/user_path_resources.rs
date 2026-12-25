@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM resource and cancellation contracts for path updates.
 
 use std::sync::{Arc, atomic::AtomicBool};
