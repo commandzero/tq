@@ -7,6 +7,10 @@ Historical release entries retain their original ordering.
 
 ## [Unreleased]
 
+### Fixed
+
+- Prevented automatic input detection from panicking on a Unicode key followed by an array or a lone `]` (#107).
+
 ## [0.5.1] - 2026-11-05
 
 ### Changed
