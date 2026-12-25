@@ -9,6 +9,7 @@ Historical release entries retain their original ordering.
 
 ### Fixed
 
+- Prevented automatic input detection from panicking on a Unicode key followed by an array or a lone `]` (#107).
 - Accept jq keywords as field names in paths such as `.label` and `.item.break` (#104).
 
 ## [0.5.1] - 2026-11-05

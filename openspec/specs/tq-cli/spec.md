@@ -137,6 +137,21 @@ When `--input-format` is absent, tq SHALL select `.jsonl` and `.ndjson` file pat
 - **WHEN** automatic detection commits to a parser and that parser encounters a later non-recoverable syntax error
 - **THEN** tq reports that format's parse error and does not reinterpret the source with another parser
 
+### Requirement: Safe root array detection
+Automatic detection SHALL require an opening `[` for a root counted TOON array and handle other lines containing `]` without panicking.
+
+#### Scenario: Unicode key with an empty array
+- **WHEN** `tq -c '.'` reads `é: []`
+- **THEN** it exits successfully and emits `{"é":[]}` just as explicit TOON does
+
+#### Scenario: Lone closing bracket
+- **WHEN** `tq -c '.'` reads `]` with or without `-x`
+- **THEN** it exits successfully and emits the JSON string `"]"`
+
+#### Scenario: Array formats retain their precedence
+- **WHEN** automatic detection reads `[1,2]` or `[2]: 1,2`
+- **THEN** it selects JSON for the former and TOON for the latter, yielding `[1,2]` in both cases
+
 ### Requirement: Structured and raw output modes
 Structured TOON output SHALL emit zero or more canonical values, each followed
 by LF, without RS by default. Explicit `--output-format toon-seq` SHALL select
