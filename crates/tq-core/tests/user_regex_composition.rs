@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Managed-regex coverage through user definitions and captured arguments.
 
 use tq_core::{ResolveOptions, Value, Vm, VmError, VmLimits, analyze, parse, resolve};
@@ -241,7 +243,7 @@ fn called_first_splits_is_pull_driven_and_split_copy_is_bounded() {
         },
     )
     .expect("adequate split quota permits discarded pieces");
-    assert_eq!(adequate, [] as [tq_core::Value; 0]);
+    assert_eq!(adequate, <[tq_core::Value; 0]>::default());
 
     let tail_input = format!("a{}", "a".repeat(1_000));
     let tail_input = serde_json::to_string(&tail_input).expect("valid JSON input");

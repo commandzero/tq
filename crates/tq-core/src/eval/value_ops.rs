@@ -84,6 +84,10 @@ pub(super) fn index_origin(
     }
     let index = index.trunc();
     #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::as_conversions,
+        reason = "The finite index was truncated and the subsequent checked conversion rejects values outside i64."
+    )]
     let index = index as i128;
     let Some(index) = i64::try_from(index).ok() else {
         return Ok(None);
@@ -101,7 +105,7 @@ pub(super) fn normalize_index(index: i64, length: usize) -> Option<usize> {
         usize::try_from(index).ok().filter(|index| *index < length)
     } else {
         let signed_length = i64::try_from(length).ok()?;
-        usize::try_from(signed_length + index)
+        usize::try_from(signed_length.checked_add(index)?)
             .ok()
             .filter(|index| *index < length)
     }
@@ -120,13 +124,21 @@ pub(super) fn slice(value: &Value, start: Option<f64>, end: Option<f64>) -> Resu
         Value::Null => Ok(Value::Null),
         Value::Array(values) => {
             let (start, end) = slice_bounds(values.len(), start, end);
-            Ok(Value::array(values[start..end].to_vec()))
+            Ok(Value::array(
+                values.split_at(end).0.split_at(start).1.to_vec(),
+            ))
         }
         Value::String(value) => {
             let characters = value.chars().collect::<Vec<_>>();
             let (start, end) = slice_bounds(characters.len(), start, end);
             Ok(Value::string(
-                characters[start..end].iter().collect::<String>(),
+                characters
+                    .split_at(end)
+                    .0
+                    .split_at(start)
+                    .1
+                    .iter()
+                    .collect::<String>(),
             ))
         }
         value => Err(type_error("slice", value)),
@@ -135,6 +147,10 @@ pub(super) fn slice(value: &Value, start: Option<f64>, end: Option<f64>) -> Resu
 
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn slice_bounds(length: usize, start: Option<f64>, end: Option<f64>) -> (usize, usize) {
+    #[allow(
+        clippy::as_conversions,
+        reason = "jq compares lengths in binary64. Finite rounded bounds are clamped to the slice length before truncating."
+    )]
     let normalize = |value: f64, is_end: bool| {
         let rounded = if value.is_nan() {
             if is_end {
@@ -242,6 +258,10 @@ fn remainder_operand(value: f64) -> Option<i64> {
     } else if value <= -9_223_372_036_854_775_808.0 {
         Some(i64::MIN)
     } else {
+        #[allow(
+            clippy::as_conversions,
+            reason = "The preceding range checks exclude nonfinite values and out-of-range integers."
+        )]
         Some(value.trunc() as i64)
     }
 }
@@ -251,9 +271,21 @@ fn integer_remainder(left: i64, right: i64) -> f64 {
     let remainder = if left == i64::MIN && right == -1 {
         0
     } else {
-        left % right
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "The caller rejects zero and the preceding branch handles MIN % -1."
+        )]
+        {
+            left % right
+        }
     };
-    remainder as f64
+    #[allow(
+        clippy::as_conversions,
+        reason = "jq returns the integer remainder projected into binary64, including rounding above 53 bits."
+    )]
+    {
+        remainder as f64
+    }
 }
 
 pub(super) fn jq_compare(left: &Value, right: &Value) -> std::cmp::Ordering {
@@ -322,6 +354,10 @@ fn jq_object_compare(left: &Object, right: &Object) -> std::cmp::Ordering {
         .iter()
         .zip(right_keys.iter())
         .map(|(left_key, right_key)| {
+            #[allow(
+                clippy::expect_used,
+                reason = "Both sorted key lists came from these same immutable objects."
+            )]
             jq_compare(
                 left.get(left_key.as_ref()).expect("sorted key exists"),
                 right.get(right_key.as_ref()).expect("sorted key exists"),
@@ -568,7 +604,7 @@ pub(super) fn explode(input: &Value) -> Result<Value, VmError> {
     Ok(Value::array(
         input
             .chars()
-            .map(|character| number_usize(character as usize))
+            .map(|character| number_usize(crate::operand_index(u32::from(character))))
             .collect::<Vec<_>>(),
     ))
 }

@@ -98,8 +98,9 @@ pub fn validate_manual_source_inventory(
     }
     let source: Value =
         crate::fixture_data::from_toon(bytes).map_err(|error| drift(error.to_string()))?;
-    let sections = source["sections"]
-        .as_array()
+    let sections = source
+        .get("sections")
+        .and_then(Value::as_array)
         .ok_or_else(|| drift("source sections missing"))?;
     let names = pin
         .sections
@@ -107,7 +108,7 @@ pub fn validate_manual_source_inventory(
         .map(|section| section.section.as_str())
         .collect::<BTreeSet<_>>();
     if sections.len() < 13
-        || pin.sections.len() != sections.len() + 1
+        || Some(pin.sections.len()) != sections.len().checked_add(1)
         || names.len() != pin.sections.len()
     {
         return Err(drift("source section inventory changed"));

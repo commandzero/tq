@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Release-gate checks for deterministic jq reference provisioning.
 
 #[cfg(unix)]
@@ -178,7 +180,7 @@ mod unix {
             Some(&"00".repeat(32)),
         );
         assert!(!output.status.success());
-        assert_eq!(output.stdout, [] as [u8; 0]);
+        assert_eq!(output.stdout, <[u8; 0]>::default());
         assert!(!wrong_digest_output.exists());
         let cached_wrong_digest = run_download(
             &root().join("scripts/reference-jq-provision.sh"),
@@ -187,7 +189,7 @@ mod unix {
             Some(&"00".repeat(32)),
         );
         assert!(!cached_wrong_digest.status.success());
-        assert_eq!(cached_wrong_digest.stdout, [] as [u8; 0]);
+        assert_eq!(cached_wrong_digest.stdout, <[u8; 0]>::default());
         assert_eq!(fs::read(&output_path).unwrap(), bytes);
 
         let missing_digest_output = directory.path().join("target/missing-digest-jq");

@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![allow(missing_docs)]
 
 use std::{
@@ -32,7 +33,9 @@ fn bounded(name: &str, run: impl FnOnce() + Send + 'static) {
         .stderr(Stdio::inherit())
         .spawn()
         .expect("isolated resolver child starts");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(10))
+        .expect("test timeout fits the monotonic clock");
     loop {
         if let Some(status) = child.try_wait().expect("resolver child status") {
             assert!(status.success(), "resolver child failed: {status}");
@@ -117,7 +120,7 @@ fn nested_scopes_resolve_on_one_mebibyte_stack() {
                     "call" => format!("map({body})"),
                     "if" => format!("if true then {body} else 0 end"),
                     "interpolation" => format!("\"\\({body})\""),
-                    _ => unreachable!(),
+                    _ => panic!("unexpected variant in test fixture"),
                 };
             }
             let resolved = resolve(

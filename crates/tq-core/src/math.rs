@@ -198,6 +198,10 @@ fn scaled(function: &str, arguments: &[f64]) -> Result<MathResult, MathError> {
         // The platform `scalb` accepts a floating exponent. Its C behavior
         // truncates finite fractions and has defined non-finite projections.
         "scalb" => Ok(MathResult::Scalar(scalb_value(*value, *exponent))),
+        #[allow(
+            clippy::unreachable,
+            reason = "Only the scale builtins dispatch here, with their names checked by the caller."
+        )]
         _ => unreachable!("scaled called for an unknown function"),
     }
 }
@@ -242,6 +246,10 @@ fn bessel(
             function: function.to_owned(),
         });
     }
+    #[allow(
+        clippy::as_conversions,
+        reason = "The finite order is bounded by MAX_BESSEL_ORDER and the C API truncates fractional orders."
+    )]
     Ok(MathResult::Scalar(operation(*order as i32, *value)))
 }
 
@@ -280,7 +288,13 @@ fn scale_exponent_saturating(value: f64) -> i32 {
     } else if truncated <= f64::from(i32::MIN) {
         i32::MIN
     } else {
-        truncated as i32
+        #[allow(
+            clippy::as_conversions,
+            reason = "The preceding comparisons bound the truncated finite value to i32."
+        )]
+        {
+            truncated as i32
+        }
     }
 }
 

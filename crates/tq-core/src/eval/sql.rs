@@ -217,6 +217,10 @@ pub(super) fn equal_bounded(
             },
             EqualFrame::Array { left, right, next } => {
                 if let Some(left_value) = left.get(next) {
+                    #[allow(
+                        clippy::expect_used,
+                        reason = "Only arrays of equal lengths enter this traversal and left.get(next) succeeded."
+                    )]
                     let right_value = right
                         .get(next)
                         .expect("array lengths were checked before traversal");

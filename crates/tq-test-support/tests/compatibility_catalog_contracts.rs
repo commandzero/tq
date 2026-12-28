@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Independently specified semantics for formerly stale shared-catalog contracts.
 
 use std::{collections::BTreeMap, path::Path, time::Duration};
@@ -91,7 +93,7 @@ fn assert_raised_prefix(
         );
         assert_eq!(caught.exit_code, Some(0));
         assert_eq!(caught.stdout, caught_stdout);
-        assert_eq!(caught.stderr, [] as [u8; 0]);
+        assert_eq!(caught.stderr, <[u8; 0]>::default());
     }
     assert_eq!(case.expected.contract, ContractKind::Error);
     assert_eq!(
@@ -111,7 +113,7 @@ fn invalid_lvalue_catalog_requires_a_catchable_runtime_path_error() {
         for output_format in ["json", "toon"] {
             let outcome = execute(&case.query, b"null", input_format, output_format);
             assert_eq!(outcome.exit_code, Some(5));
-            assert_eq!(outcome.stdout, [] as [u8; 0]);
+            assert_eq!(outcome.stdout, <[u8; 0]>::default());
             assert_eq!(
                 outcome.stderr,
                 b"tq: runtime error: assignment left side is not a path\n"
@@ -129,7 +131,7 @@ fn invalid_lvalue_catalog_requires_a_catchable_runtime_path_error() {
         );
         assert_eq!(caught.exit_code, Some(0));
         assert_eq!(caught.stdout, b"\"assignment left side is not a path\"\n");
-        assert_eq!(caught.stderr, [] as [u8; 0]);
+        assert_eq!(caught.stderr, <[u8; 0]>::default());
     }
     assert_eq!(case.expected.contract, ContractKind::Error);
     assert_eq!(
@@ -166,7 +168,7 @@ fn historical_lookaround_case_requires_real_positive_and_negative_matches() {
                 let outcome = execute(&case.query, input, input_format, output_format);
                 assert_eq!(outcome.exit_code, Some(0));
                 assert_eq!(outcome.stdout, stdout);
-                assert_eq!(outcome.stderr, [] as [u8; 0]);
+                assert_eq!(outcome.stderr, <[u8; 0]>::default());
                 assert_eq!(classify_process(ToolKind::Tq, &outcome), None);
                 if output_format == "json" {
                     assert_eq!(normalize_jq(&outcome).unwrap().results, [json!(expected)]);

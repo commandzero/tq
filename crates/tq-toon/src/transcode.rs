@@ -635,7 +635,7 @@ mod tests {
         let mut publication = consumer.into_inner().into_inner().unwrap();
         let mut visible = Vec::new();
         assert!(publication.publish_single(&mut visible, 0).is_err());
-        assert_eq!(visible, [] as [u8; 0]);
+        assert_eq!(visible, <[u8; 0]>::default());
     }
 
     #[test]

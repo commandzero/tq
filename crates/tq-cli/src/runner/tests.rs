@@ -13,7 +13,7 @@ use std::{
 use super::{
     automatic::prune_object_fields_in_place,
     query::{AmbientModuleRoots, module_roots_with_ambient},
-    record_document_observations, run_with_io,
+    record_document_observations,
     test_file::{
         RunTestCapture, RunTestCaptureSnapshot, compile_diagnostic_matches, parse_run_test_cases,
         run_test_output_matches, run_tests_self_checks,
@@ -23,9 +23,24 @@ use super::{
 use crate::{CapabilityPolicy, Command, ExecutionOverride, ExitStatus, parse_args};
 use tq_core::{PathComponent, Value, VmObservations, parse_bytes};
 
+// Share one instantiation of the runner across the different I/O fixtures.
+// Specializing it for every fixture exceeds macOS's compact unwind limit.
+fn run_fixture(
+    command: Command,
+    mut stdin: &mut (dyn Read + Send),
+    mut stdout: &mut dyn Write,
+    mut stderr: &mut dyn Write,
+) -> Result<ExitStatus, super::RunError> {
+    super::run_with_io(command, &mut stdin, &mut stdout, &mut stderr)
+}
+
 struct NoRead;
 
 impl Read for NoRead {
+    #[allow(
+        clippy::panic_in_result_fn,
+        reason = "This sentinel must fail the test on any attempted read, even if an I/O error would be caught."
+    )]
     fn read(&mut self, _buffer: &mut [u8]) -> io::Result<usize> {
         panic!("compile failure must not read input")
     }
@@ -39,7 +54,7 @@ fn execute(
     let mut stdin = input;
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    let status = run_with_io(command, &mut stdin, &mut stdout, &mut stderr);
+    let status = run_fixture(command, &mut stdin, &mut stdout, &mut stderr);
     (status, stdout, stderr)
 }
 
@@ -102,7 +117,7 @@ fn document_observations_are_retained_only_for_reports() {
     };
     let mut observations = Vec::new();
     record_document_observations(&observation_options(false, false), &mut observations, item);
-    assert_eq!(observations, [] as [tq_core::VmObservations; 0]);
+    assert_eq!(observations, <[tq_core::VmObservations; 0]>::default());
 
     let mut observations = Vec::new();
     record_document_observations(&observation_options(true, false), &mut observations, item);
@@ -176,7 +191,7 @@ fn execute_with_override(
     let mut stdin = input;
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    let status = run_with_io(command, &mut stdin, &mut stdout, &mut stderr);
+    let status = run_fixture(command, &mut stdin, &mut stdout, &mut stderr);
     (status, stdout, stderr)
 }
 
@@ -236,7 +251,7 @@ fn object_capture_pruning_is_in_place_and_keeps_required_order() {
     let mut value = Value::object(object);
     let root_ptr = match &value {
         Value::Object(values) => Arc::as_ptr(values),
-        _ => unreachable!("test value is an object"),
+        _ => panic!("test value is an object"),
     };
     let paths = vec![
         vec![
@@ -249,7 +264,7 @@ fn object_capture_pruning_is_in_place_and_keeps_required_order() {
     prune_object_fields_in_place(&mut value, &paths);
 
     let Value::Object(values) = &value else {
-        unreachable!("pruned value is an object")
+        panic!("pruned value is an object")
     };
     assert_eq!(Arc::as_ptr(values), root_ptr);
     assert_eq!(
@@ -257,7 +272,7 @@ fn object_capture_pruning_is_in_place_and_keeps_required_order() {
         ["id", "properties"]
     );
     let Value::Object(properties) = values.get("properties").expect("properties retained") else {
-        unreachable!("properties remains an object")
+        panic!("properties remains an object")
     };
     assert_eq!(
         properties.keys().map(AsRef::as_ref).collect::<Vec<&str>>(),
@@ -268,7 +283,7 @@ fn object_capture_pruning_is_in_place_and_keeps_required_order() {
     let mut shared_copy = value;
     prune_object_fields_in_place(&mut shared_copy, &[vec![PathComponent::Key("id".into())]]);
     let Value::Object(values) = &shared_copy else {
-        unreachable!("shared value is an object")
+        panic!("shared value is an object")
     };
     assert!(values.contains_key("properties"));
     assert!(shared.shares_node_with(&shared_copy));
@@ -302,13 +317,13 @@ fn object_capture_pruning_keeps_sibling_paths_separate() {
     );
 
     let Value::Object(values) = &value else {
-        unreachable!("pruned value is an object")
+        panic!("pruned value is an object")
     };
     let Value::Object(left) = values.get("a").expect("left branch retained") else {
-        unreachable!("left branch remains an object")
+        panic!("left branch remains an object")
     };
     let Value::Object(right) = values.get("b").expect("right branch retained") else {
-        unreachable!("right branch remains an object")
+        panic!("right branch remains an object")
     };
     assert_eq!(left.keys().map(AsRef::as_ref).collect::<Vec<&str>>(), ["x"]);
     assert_eq!(
@@ -334,10 +349,10 @@ fn object_capture_pruning_keeps_sibling_paths_separate() {
         ],
     );
     let Value::Object(values) = complete else {
-        unreachable!("terminal-path value is an object")
+        panic!("terminal-path value is an object")
     };
     let Value::Object(left) = values.get("a").expect("terminal branch retained") else {
-        unreachable!("terminal branch remains an object")
+        panic!("terminal branch remains an object")
     };
     assert_eq!(
         left.keys().map(AsRef::as_ref).collect::<Vec<&str>>(),
@@ -360,7 +375,7 @@ fn user_function_executes_inside_map_before_cli_output() {
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(output, b"[2,3]\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -397,12 +412,12 @@ fn json5_input_runs_explicitly_and_by_extension_without_weakening_json() {
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(output, b"1\n2\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 
     let strict_path = permissive_json.to_str().unwrap();
     let (status, output, _) = execute(&[".", strict_path], b"");
     assert_eq!(status.unwrap_err().status(), ExitStatus::Input);
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
 
     let (status, output, error) = execute(
         &[
@@ -418,7 +433,7 @@ fn json5_input_runs_explicitly_and_by_extension_without_weakening_json() {
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(output, b"3\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -430,12 +445,12 @@ fn json5_extension_rejects_stream_mode_before_opening_input() {
     let mut output = Vec::new();
     let mut error = Vec::new();
 
-    let failure = run_with_io(command, &mut input, &mut output, &mut error).unwrap_err();
+    let failure = run_fixture(command, &mut input, &mut output, &mut error).unwrap_err();
 
     assert_eq!(failure.status(), ExitStatus::Unsupported);
     assert!(failure.to_string().contains("JSON5"));
     assert!(failure.to_string().contains("document-at-a-time"));
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
 }
 
 #[test]
@@ -453,7 +468,7 @@ fn non_strict_toon_stream_projects_last_write_wins_documents() {
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(output, b"[[\"a\"],2]\n[[\"a\"]]\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -491,7 +506,7 @@ fn non_strict_keyed_toon_and_toon_sequence_streams_project_staged_documents() {
             output,
             b"[[\"m\",\"a\",\"v\"],2]\n[[\"m\",\"a\",\"v\"]]\n[[\"m\",\"a\"]]\n[[\"m\"]]\n"
         );
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 }
 
@@ -508,7 +523,7 @@ fn unknown_filter_fails_before_input() {
     let mut input = NoRead;
     let mut output = Vec::new();
     let mut error = Vec::new();
-    let failure = run_with_io(command, &mut input, &mut output, &mut error).unwrap_err();
+    let failure = run_fixture(command, &mut input, &mut output, &mut error).unwrap_err();
     assert_eq!(failure.status(), ExitStatus::Compile);
     assert!(failure.to_string().contains("TQ-RESOLVE-BUILTIN-001"));
     assert!(
@@ -516,7 +531,7 @@ fn unknown_filter_fails_before_input() {
             .to_string()
             .contains("unknown filter unknown_filter/0")
     );
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
 }
 
 #[test]
@@ -534,7 +549,7 @@ fn executable_user_function_closure_runs_after_slice() {
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(output, b"[1]\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -559,7 +574,7 @@ fn generator_bound_report_input_preserves_cli_assignment_path() {
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(output, b"[{\"case_id\":\"x\",\"evidence\":{\"x\":1}}]\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -587,7 +602,7 @@ fn generator_bound_report_input_preserves_cli_slice_and_filter_bindings() {
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(output, b"[{\"case_id\":\"x\",\"evidence\":1}]\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -604,7 +619,7 @@ fn internal_override_forces_document_plan_without_changing_output() {
     let mut forced_output = Vec::new();
     let mut forced_explain = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut forced_output, &mut forced_explain).unwrap(),
+        run_fixture(command, &mut input, &mut forced_output, &mut forced_explain).unwrap(),
         ExitStatus::Success
     );
 
@@ -676,16 +691,16 @@ fn transcode_streams_ordered_files_and_keeps_unframed_output_atomic() {
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+        run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
         ExitStatus::Success
     );
     assert_eq!(output, b"\x1e1\n\x1e2\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 
     let (status, output, error) = execute(&["--input-format", "json", "--unframed", "."], b"1 2");
     assert!(matches!(status, Err(super::RunError::Cardinality(_))));
-    assert_eq!(output, [] as [u8; 0]);
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -703,7 +718,7 @@ fn auto_detected_identity_json_uses_transcode_and_reports_observations() {
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+        run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
         ExitStatus::Success
     );
     let explain: serde_json::Value = serde_json::from_slice(&error).unwrap();
@@ -748,7 +763,7 @@ fn transcode_reports_resource_failure_and_output_aware_fallbacks() {
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error)
+        run_fixture(command, &mut input, &mut output, &mut error)
             .unwrap_err()
             .status(),
         ExitStatus::Resource
@@ -770,12 +785,12 @@ fn transcode_reports_resource_failure_and_output_aware_fallbacks() {
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error)
+        run_fixture(command, &mut input, &mut output, &mut error)
             .unwrap_err()
             .status(),
         ExitStatus::Resource
     );
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
 
     for arguments in [
         ["--input-format", "json", "--output-format", "json", "."],
@@ -801,7 +816,7 @@ fn transcode_reports_resource_failure_and_output_aware_fallbacks() {
 fn ambient_builtins_are_denied_by_default_and_admitted_explicitly() {
     let (denied, output, error) = execute(&["--output-format", "json", "-c", "env"], b"null\n");
     assert!(denied.is_err());
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
     let error = String::from_utf8(error).expect("UTF-8 stderr");
     assert_eq!(error, "", "run_with_io returns errors to its caller");
 
@@ -810,8 +825,8 @@ fn ambient_builtins_are_denied_by_default_and_admitted_explicitly() {
         let denied = denied.expect_err("platform access should be denied by default");
         assert_eq!(denied.status(), ExitStatus::Runtime);
         assert!(denied.to_string().contains("capability policy"));
-        assert_eq!(output, [] as [u8; 0]);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
+        assert_eq!(error, <[u8; 0]>::default());
     }
 
     let (allowed, output, error) = execute(
@@ -826,7 +841,7 @@ fn ambient_builtins_are_denied_by_default_and_admitted_explicitly() {
     );
     assert_eq!(allowed.unwrap(), ExitStatus::Success);
     assert_eq!(output, b"\"object\"\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 
     let (allowed_variable, output, error) = execute(
         &[
@@ -840,7 +855,7 @@ fn ambient_builtins_are_denied_by_default_and_admitted_explicitly() {
     );
     assert_eq!(allowed_variable.unwrap(), ExitStatus::Success);
     assert_eq!(output, b"\"object\"\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 
     let (platform, output, error) = execute(
         &[
@@ -854,7 +869,7 @@ fn ambient_builtins_are_denied_by_default_and_admitted_explicitly() {
     );
     assert_eq!(platform.unwrap(), ExitStatus::Success);
     assert_eq!(output, b"[\"<stdin>\",1,\"number\"]\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -864,8 +879,8 @@ fn jq_special_variables_follow_cli_source_and_capability_contracts() {
     assert_eq!(denied.status(), ExitStatus::Runtime);
     assert!(denied.to_string().contains("capability policy"));
     assert!(!denied.to_string().contains("__tq_"));
-    assert_eq!(output, [] as [u8; 0]);
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
+    assert_eq!(error, <[u8; 0]>::default());
 
     let (allowed, output, error) = execute(
         &[
@@ -882,7 +897,7 @@ fn jq_special_variables_follow_cli_source_and_capability_contracts() {
     );
     assert_eq!(allowed.unwrap(), ExitStatus::Success);
     assert_eq!(output, b"\"object\"\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 
     let (location, output, error) = execute(
         &[
@@ -898,7 +913,7 @@ fn jq_special_variables_follow_cli_source_and_capability_contracts() {
     );
     assert_eq!(location.unwrap(), ExitStatus::Success);
     assert_eq!(output, b"{\"file\":\"<top-level>\",\"line\":1}\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 
     let directory = tempfile::tempdir().unwrap();
     let filter = directory.path().join("location.jq");
@@ -918,7 +933,7 @@ fn jq_special_variables_follow_cli_source_and_capability_contracts() {
     let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(value["file"], filter.display().to_string());
     assert_eq!(value["line"], 2);
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 
     let module = directory.path().join("location.jq");
     fs::write(&module, b"def module_location:\n  $__loc__;\n").unwrap();
@@ -941,7 +956,7 @@ fn jq_special_variables_follow_cli_source_and_capability_contracts() {
         module.canonicalize().unwrap().display().to_string()
     );
     assert_eq!(value["line"], 2);
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 
     let (stable, output, error) = execute(
         &[
@@ -960,7 +975,7 @@ fn jq_special_variables_follow_cli_source_and_capability_contracts() {
             output,
             b"[{\"file\":\"<top-level>\",\"line\":1},\"object\"]\n[{\"file\":\"<top-level>\",\"line\":1},\"object\"]\n"
         );
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -984,8 +999,8 @@ fn jq_special_variables_match_automatic_and_document_plans() {
             automatic.1,
             b"[{\"file\":\"<top-level>\",\"line\":1},\"object\"]\n[{\"file\":\"<top-level>\",\"line\":1},\"object\"]\n"
         );
-    assert_eq!(automatic.2, [] as [u8; 0]);
-    assert_eq!(document.2, [] as [u8; 0]);
+    assert_eq!(automatic.2, <[u8; 0]>::default());
+    assert_eq!(document.2, <[u8; 0]>::default());
 
     let denied_arguments = [
         "--input-format",
@@ -1002,8 +1017,8 @@ fn jq_special_variables_match_automatic_and_document_plans() {
         document.0.unwrap_err().status()
     );
     assert_eq!(automatic.1, document.1);
-    assert_eq!(automatic.2, [] as [u8; 0]);
-    assert_eq!(document.2, [] as [u8; 0]);
+    assert_eq!(automatic.2, <[u8; 0]>::default());
+    assert_eq!(document.2, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1022,8 +1037,8 @@ fn external_arguments_cannot_supply_internal_ambient_values() {
     );
     let failure = status.expect_err("internal argument names must be rejected");
     assert_ne!(failure.status(), ExitStatus::Success);
-    assert_eq!(output, [] as [u8; 0]);
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1039,15 +1054,15 @@ fn environment_policy_denial_precedes_input_for_env_variable() {
     let mut input = NoRead;
     let mut output = Vec::new();
     let mut error = Vec::new();
-    let failure = run_with_io(command, &mut input, &mut output, &mut error).unwrap_err();
+    let failure = run_fixture(command, &mut input, &mut output, &mut error).unwrap_err();
     assert_eq!(failure.status(), ExitStatus::Usage);
     assert!(
         failure
             .to_string()
             .contains("environment access is disabled")
     );
-    assert_eq!(output, [] as [u8; 0]);
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1056,11 +1071,11 @@ fn embedded_run_tests_keeps_ambient_policy_confined() {
     let mut input = b"$ENV.TQ_EMBEDDED_RUN_TEST_SENTINEL\nnull\n\"present\"\n\n".as_slice();
     let mut output = Vec::new();
     let mut error = Vec::new();
-    let status = run_with_io(command, &mut input, &mut output, &mut error).unwrap();
+    let status = run_fixture(command, &mut input, &mut output, &mut error).unwrap();
     assert_eq!(status, ExitStatus::FalseOrNull);
     assert!(String::from_utf8_lossy(&output).contains("0 of 1 tests passed"));
     assert!(String::from_utf8_lossy(&output).contains("Expected \"present\""));
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1091,11 +1106,11 @@ fn denied_filesystem_cannot_use_implicit_module_or_startup_roots() {
         let mut input = Cursor::new(Vec::<u8>::new());
         let mut output = Vec::new();
         let mut error = Vec::new();
-        let result = run_with_io(command, &mut input, &mut output, &mut error)
+        let result = run_fixture(command, &mut input, &mut output, &mut error)
             .expect_err("implicit module roots must be denied");
         assert!(result.to_string().contains("TQ-MODULE-ROOT-001"));
-        assert_eq!(output, [] as [u8; 0]);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
+        assert_eq!(error, <[u8; 0]>::default());
     }
 }
 
@@ -1180,11 +1195,11 @@ fn denied_environment_cannot_supply_ambient_module_roots_but_explicit_l_remains(
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(explicit_run, &mut input, &mut output, &mut error).unwrap(),
+        run_fixture(explicit_run, &mut input, &mut output, &mut error).unwrap(),
         ExitStatus::Success
     );
     assert_eq!(output, b"42\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[derive(Default)]
@@ -1252,7 +1267,7 @@ fn identity_uses_lf_terminated_toon_and_keeps_stderr_clean() {
     let (status, stdout, stderr) = execute(&["."], b"name: Ada");
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(stdout, b"name: Ada\n");
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1262,12 +1277,12 @@ fn transcode_flushes_only_after_the_sequence_record_is_complete() {
     let mut output = FlushWriter::default();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+        run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
         ExitStatus::Success
     );
     assert_eq!(output.bytes, b"\x1ename: Ada\n");
     assert_eq!(output.flush_points.first(), Some(&output.bytes.len()));
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1284,8 +1299,8 @@ fn lightweight_json_transcode_matches_document_scalar_rendering() {
         assert_eq!(automatic.0.unwrap(), ExitStatus::Success);
         assert_eq!(document.0.unwrap(), ExitStatus::Success);
         assert_eq!(automatic.1, document.1);
-        assert_eq!(automatic.2, [] as [u8; 0]);
-        assert_eq!(document.2, [] as [u8; 0]);
+        assert_eq!(automatic.2, <[u8; 0]>::default());
+        assert_eq!(document.2, <[u8; 0]>::default());
     }
 }
 
@@ -1303,11 +1318,11 @@ fn json_transcode_buffers_source_reads() {
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+        run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
         ExitStatus::Success
     );
     assert!(input.reads < 16, "source was read {} times", input.reads);
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1332,11 +1347,11 @@ fn json_event_stream_buffers_source_reads() {
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+        run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
         ExitStatus::Success
     );
     assert!(input.reads < 16, "source was read {} times", input.reads);
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1366,11 +1381,11 @@ fn automatic_json_buffers_source_reads() {
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+        run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
         ExitStatus::Success
     );
     assert!(input.reads < 16, "source was read {} times", input.reads);
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1394,12 +1409,12 @@ fn inputs_json_buffers_source_reads() {
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+        run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
         ExitStatus::Success
     );
     assert_eq!(output, b"4000\n");
     assert!(input.reads < 16, "source was read {} times", input.reads);
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1433,14 +1448,14 @@ fn explicit_module_roots_import_include_metadata_and_reject_cycles() {
         stdout,
         b"6\n42\n{\"kind\":\"test\",\"deps\":[],\"defs\":[\"twice/1\"]}\n"
     );
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stderr, <[u8; 0]>::default());
 
     let cycle = ["-L", root.as_str(), "-n", "include \"a\"; ."];
     let (status, stdout, _) = execute(&cycle, b"must not be consumed");
     let error = status.unwrap_err().to_string();
     assert!(error.contains("cyclic module import"));
     assert!(error.contains("a.jq") && error.contains("b.jq"));
-    assert_eq!(stdout, [] as [u8; 0]);
+    assert_eq!(stdout, <[u8; 0]>::default());
 
     let escape = ["-L", root.as_str(), "-n", "include \"../outside\"; ."];
     let (status, _, _) = execute(&escape, b"");
@@ -1550,12 +1565,12 @@ fn unbuffered_flushes_after_each_complete_result() {
     let mut output = FlushWriter::default();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+        run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
         ExitStatus::Success
     );
     assert_eq!(output.bytes, b"1\n2\n");
     assert_eq!(output.flush_points, [2, 4, 4]);
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1572,7 +1587,7 @@ fn unbuffered_effect_flush_failure_cancels_before_open_input_read() {
         let mut stdin = reader;
         let mut stdout = Vec::new();
         let mut stderr = FailingFlushWriter { bytes: Vec::new() };
-        let failed = run_with_io(command, &mut stdin, &mut stdout, &mut stderr).is_err();
+        let failed = run_fixture(command, &mut stdin, &mut stdout, &mut stderr).is_err();
         done_sender
             .send(failed)
             .expect("test receiver remains alive");
@@ -1599,10 +1614,10 @@ fn help_version_and_compatibility_write_only_stdout() {
         let mut output = Vec::new();
         let mut error = Vec::new();
         assert_eq!(
-            run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+            run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
             ExitStatus::Success
         );
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 }
 
@@ -1614,7 +1629,7 @@ fn prior_framed_results_survive_a_later_runtime_error() {
     );
     assert!(matches!(status, Err(super::RunError::Runtime(_))));
     assert_eq!(stdout, b"\x1e1\n");
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1677,7 +1692,7 @@ fn document_runtime_diagnostic_precedes_a_later_parse_error() {
     let error = status.unwrap_err();
     assert_eq!(error.status(), ExitStatus::Input);
     assert!(matches!(error, super::RunError::Input(_)));
-    assert_eq!(stdout, [] as [u8; 0]);
+    assert_eq!(stdout, <[u8; 0]>::default());
     let stderr = String::from_utf8(stderr).unwrap();
     assert_eq!(stderr.matches("runtime error:").count(), 1);
     assert!(stderr.starts_with("tq: runtime error:"));
@@ -1694,8 +1709,8 @@ fn single_document_invocations_keep_embedded_runtime_errors() {
     let error = status.unwrap_err();
     assert_eq!(error.status(), ExitStatus::Runtime);
     assert!(matches!(error, super::RunError::Runtime(_)));
-    assert_eq!(stdout, [] as [u8; 0]);
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stdout, <[u8; 0]>::default());
+    assert_eq!(stderr, <[u8; 0]>::default());
 
     let (status, stdout, stderr) = execute_with_override(
         &["--slurp", "-ijson", "-ojson", "-c", ". + 1"],
@@ -1705,8 +1720,8 @@ fn single_document_invocations_keep_embedded_runtime_errors() {
     let error = status.unwrap_err();
     assert_eq!(error.status(), ExitStatus::Runtime);
     assert!(matches!(error, super::RunError::Runtime(_)));
-    assert_eq!(stdout, [] as [u8; 0]);
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stdout, <[u8; 0]>::default());
+    assert_eq!(stderr, <[u8; 0]>::default());
 
     let (status, stdout, stderr) = execute_with_override(
         &["-R", "--slurp", "-ojson", "-c", "error(\"single\")"],
@@ -1716,8 +1731,8 @@ fn single_document_invocations_keep_embedded_runtime_errors() {
     let error = status.unwrap_err();
     assert_eq!(error.status(), ExitStatus::Runtime);
     assert!(matches!(error, super::RunError::Runtime(_)));
-    assert_eq!(stdout, [] as [u8; 0]);
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stdout, <[u8; 0]>::default());
+    assert_eq!(stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1730,7 +1745,7 @@ fn document_empty_after_runtime_error_obeys_exit_status_mode() {
     ];
     let without_e = execute_with_override(&arguments, b"\"x\"\n2\n", ExecutionOverride::Document);
     assert_eq!(without_e.0.unwrap(), ExitStatus::Success);
-    assert_eq!(without_e.1, [] as [u8; 0]);
+    assert_eq!(without_e.1, <[u8; 0]>::default());
     assert_single_runtime_diagnostic(&without_e.2);
 
     let with_e_arguments = [
@@ -1746,7 +1761,7 @@ fn document_empty_after_runtime_error_obeys_exit_status_mode() {
         ExecutionOverride::Document,
     );
     assert_eq!(with_e.0.unwrap(), ExitStatus::NoResult);
-    assert_eq!(with_e.1, [] as [u8; 0]);
+    assert_eq!(with_e.1, <[u8; 0]>::default());
     assert_single_runtime_diagnostic(&with_e.2);
 }
 
@@ -1846,7 +1861,7 @@ fn input_limits_fail_with_the_resource_exit_category() {
         b"null",
     );
     assert_eq!(status.unwrap_err().status(), ExitStatus::Resource);
-    assert_eq!(stdout, [] as [u8; 0]);
+    assert_eq!(stdout, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1864,7 +1879,7 @@ fn explain_json_publishes_plan_detection_and_limits() {
         b"[1]",
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
-    assert_ne!(stdout, [] as [u8; 0]);
+    assert_ne!(stdout, <[u8; 0]>::default());
     let report: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
     assert_eq!(report["execution"]["plan"], "events");
     assert_eq!(report["execution"]["input_detection"], "override:json");
@@ -1887,7 +1902,7 @@ fn automatic_subtree_projection_and_selection_preserve_order_and_missing_values(
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(stdout, b"1\n3\nnull\n");
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stderr, <[u8; 0]>::default());
 
     let (status, stdout, stderr) = execute(
         &[
@@ -1902,7 +1917,7 @@ fn automatic_subtree_projection_and_selection_preserve_order_and_missing_values(
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(stdout, b"\"b\"\n");
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1920,7 +1935,7 @@ fn automatic_event_plan_filters_scalars_without_retaining_containers() {
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(stdout, b"1\n3\n");
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -1963,7 +1978,7 @@ fn automatic_event_plan_uses_auto_detected_json_file() {
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+        run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
         ExitStatus::Success
     );
     assert_eq!(output, b"1\n3\n");
@@ -1997,7 +2012,7 @@ fn automatic_projection_uses_auto_detected_toon_decoder_events() {
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(stdout, b"1\n2\n");
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -2040,8 +2055,8 @@ fn automatic_subtree_limit_fails_before_the_first_partial_result() {
         status,
         Err(super::RunError::Resource("subtree-bytes"))
     ));
-    assert_eq!(stdout, [] as [u8; 0]);
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stdout, <[u8; 0]>::default());
+    assert_eq!(stderr, <[u8; 0]>::default());
 }
 
 #[test]
@@ -2064,7 +2079,7 @@ fn automatic_explain_and_report_publish_proof_and_retention_high_water() {
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+        run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
         ExitStatus::Success
     );
     let explain: serde_json::Value = serde_json::from_slice(&error).unwrap();
@@ -2121,8 +2136,8 @@ fn automatic_and_document_plans_agree_across_nested_boundary_shapes() {
         );
         assert_eq!(automatic.0.unwrap(), document.0.unwrap());
         assert_eq!(automatic.1, document.1);
-        assert_eq!(automatic.2, [] as [u8; 0]);
-        assert_eq!(document.2, [] as [u8; 0]);
+        assert_eq!(automatic.2, <[u8; 0]>::default());
+        assert_eq!(document.2, <[u8; 0]>::default());
     }
 }
 
@@ -2133,7 +2148,7 @@ fn non_event_input_reports_deterministic_pre_input_fallback() {
         br#"{"items":[{"x":1}]}"#,
     );
     assert_eq!(status.unwrap(), ExitStatus::Success);
-    assert_ne!(stdout, [] as [u8; 0]);
+    assert_ne!(stdout, <[u8; 0]>::default());
     let explain: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
     assert_eq!(explain["execution"]["plan"], "document");
     assert_eq!(
@@ -2210,7 +2225,7 @@ fn hybrid_sort_matches_document_and_preserves_json_lines_boundaries() {
         br#"{"items":[{"value":2},{"value":1},"#,
     );
     assert_eq!(status.unwrap_err().status(), ExitStatus::Input);
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
 
     let (status, output, _) = execute(
         &[
@@ -2224,7 +2239,7 @@ fn hybrid_sort_matches_document_and_preserves_json_lines_boundaries() {
         input,
     );
     assert_eq!(status.unwrap_err().status(), ExitStatus::Resource);
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
 
     let (status, output, _) = execute(
         &["-ijson", "-ojson", "-c", query],
@@ -2278,8 +2293,8 @@ fn hybrid_and_forced_document_agree_on_projected_sort_edge_cases() {
                 execute_with_override(&arguments, input, ExecutionOverride::Document);
             assert_eq!(hybrid.0.unwrap(), document.0.unwrap());
             assert_eq!(hybrid.1, document.1);
-            assert_eq!(hybrid.2, [] as [u8; 0]);
-            assert_eq!(document.2, [] as [u8; 0]);
+            assert_eq!(hybrid.2, <[u8; 0]>::default());
+            assert_eq!(document.2, <[u8; 0]>::default());
         }
 
     let input = br#"{"items":{"value":1}}"#;
@@ -2418,7 +2433,7 @@ fn hybrid_report_and_dead_sort_explain_are_machine_readable() {
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error).unwrap(),
+        run_fixture(command, &mut input, &mut output, &mut error).unwrap(),
         ExitStatus::Success
     );
     let explain: serde_json::Value = serde_json::from_slice(&error).unwrap();
@@ -2505,12 +2520,12 @@ fn hybrid_report_records_resource_failure_outcome() {
     let mut output = Vec::new();
     let mut error = Vec::new();
     assert_eq!(
-        run_with_io(command, &mut input, &mut output, &mut error)
+        run_fixture(command, &mut input, &mut output, &mut error)
             .unwrap_err()
             .status(),
         ExitStatus::Resource
     );
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
     let failed_report: serde_json::Value =
         serde_json::from_slice(&fs::read(failed_report_path).unwrap()).unwrap();
     assert_eq!(

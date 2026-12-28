@@ -24,29 +24,25 @@ fn decode(c: &mut criterion::Criterion) {
             let fixture = support::Fixture::new(shape, size);
             let mut check = events::Check::default();
             assert_eq!(
-                decode_json_event_stream(
+                crate::support::verified(decode_json_event_stream(
                     Cursor::new(&fixture.json),
                     SourceId::new(0),
                     &mut check,
                     JsonEventOptions::default()
-                )
-                .unwrap(),
+                )),
                 1
             );
             assert_eq!(check.events, events::expected(&fixture.model));
-            group.throughput(Throughput::Bytes(fixture.json.len() as u64));
+            group.throughput(Throughput::Bytes(support::count(fixture.json.len())));
             group.bench_function(BenchmarkId::new(format!("json/{shape}"), size), |b| {
                 b.iter(|| {
                     let mut sink = events::Consume::default();
-                    black_box(
-                        decode_json_event_stream(
-                            Cursor::new(black_box(&fixture.json)),
-                            SourceId::new(0),
-                            &mut sink,
-                            JsonEventOptions::default(),
-                        )
-                        .unwrap(),
-                    );
+                    black_box(crate::support::verified(decode_json_event_stream(
+                        Cursor::new(black_box(&fixture.json)),
+                        SourceId::new(0),
+                        &mut sink,
+                        JsonEventOptions::default(),
+                    )));
                     black_box(sink.count);
                 });
             });
@@ -67,7 +63,7 @@ fn records(c: &mut criterion::Criterion) {
                     Ok(())
                 });
                 assert_eq!(actual, fixture.records);
-                group.throughput(Throughput::Elements(fixture.records.len() as u64));
+                group.throughput(Throughput::Elements(support::count(fixture.records.len())));
                 group.bench_function(BenchmarkId::new(format!("{format}/{shape}"), size), |b| {
                     b.iter(|| {
                         formats::stream(format, black_box(bytes), |record| {
@@ -91,7 +87,7 @@ fn encode(c: &mut criterion::Criterion) {
         let mut actual = Vec::new();
         formats::encode(format, &fixture.results, &mut actual);
         assert_eq!(actual, support::Fixture::output(format));
-        group.throughput(Throughput::Bytes(actual.len() as u64));
+        group.throughput(Throughput::Bytes(support::count(actual.len())));
         group.bench_function(BenchmarkId::new(format!("{format}/selected"), 1), |b| {
             b.iter(|| {
                 let mut sink = support::ByteSink::default();

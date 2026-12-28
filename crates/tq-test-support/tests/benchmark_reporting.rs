@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Correctness, environment, comparability, and regression tests.
 
 use std::collections::BTreeMap;
@@ -357,7 +359,7 @@ fn missing_baseline_rows_are_not_evaluated_as_passing() {
         },
     );
     assert!(!gate.evaluated);
-    assert_eq!(gate.unavailable, [] as [String; 0]);
+    assert_eq!(gate.unavailable, <[String; 0]>::default());
     assert_eq!(gate.failures.len(), 1);
 }
 
@@ -378,8 +380,8 @@ fn missing_authoritative_sample_is_unavailable_not_a_passing_gate() {
         },
     );
     assert!(!gate.evaluated);
-    assert_eq!(gate.failures, [] as [std::string::String; 0]);
-    assert_ne!(gate.unavailable, [] as [std::string::String; 0]);
+    assert_eq!(gate.failures, <[std::string::String; 0]>::default());
+    assert_ne!(gate.unavailable, <[std::string::String; 0]>::default());
 }
 
 #[test]
@@ -500,7 +502,7 @@ fn self_regression_does_not_normalize_a_nonmatching_path_component() {
         },
     );
     assert!(!gate.evaluated);
-    assert_eq!(gate.failures, [] as [String; 0]);
+    assert_eq!(gate.failures, <[String; 0]>::default());
     assert!(
         gate.unavailable
             .iter()
@@ -533,7 +535,7 @@ fn self_regression_does_not_normalize_nonfinal_artifact_like_arguments() {
         },
     );
     assert!(!gate.evaluated);
-    assert_eq!(gate.failures, [] as [String; 0]);
+    assert_eq!(gate.failures, <[String; 0]>::default());
     assert!(
         gate.unavailable
             .iter()
@@ -609,7 +611,7 @@ fn reference_tool_identity_changes_are_metadata_for_tq_self_regression() {
         },
     );
     assert!(gate.evaluated);
-    assert_eq!(gate.failures, [] as [std::string::String; 0]);
+    assert_eq!(gate.failures, <[std::string::String; 0]>::default());
 }
 
 #[test]
@@ -673,7 +675,7 @@ fn uncalibrated_native_samples_are_not_comparison_evidence() {
         },
     );
     assert!(!gate.evaluated);
-    assert_eq!(gate.failures, [] as [std::string::String; 0]);
+    assert_eq!(gate.failures, <[std::string::String; 0]>::default());
     assert!(gate.unavailable.iter().any(|reason| {
         reason.contains("timing precision") || reason.contains("measurement protocol")
     }));
@@ -708,7 +710,7 @@ fn windows_samples_without_publication_evidence_cannot_support_comparisons() {
                         .unwrap()
                         .isolation_evidence = None;
                 }
-                _ => unreachable!(),
+                _ => panic!("unexpected variant in test fixture"),
             }
         }
         report.cases[0].summary = summarize_samples(&report.cases[0].samples, 100, 1);
@@ -722,8 +724,8 @@ fn windows_samples_without_publication_evidence_cannot_support_comparisons() {
         );
         let gate = evaluate_regression(&report, &report, regression_thresholds());
         assert!(!gate.evaluated, "missing {missing}");
-        assert_eq!(gate.failures, [] as [String; 0]);
-        assert_ne!(gate.unavailable, [] as [String; 0]);
+        assert_eq!(gate.failures, <[String; 0]>::default());
+        assert_ne!(gate.unavailable, <[String; 0]>::default());
 
         let mut reference = report.cases[0].clone();
         reference.adapter_id = "jq-json".to_owned();
@@ -773,8 +775,8 @@ fn calibrated_synthetic_windows_samples_support_publication_ratios_and_regressio
     assert!(compare_reports(&baseline, &baseline).comparable);
     let gate = evaluate_regression(&baseline, &baseline, regression_thresholds());
     assert!(gate.evaluated);
-    assert_eq!(gate.failures, [] as [String; 0]);
-    assert_eq!(gate.unavailable, [] as [String; 0]);
+    assert_eq!(gate.failures, <[String; 0]>::default());
+    assert_eq!(gate.unavailable, <[String; 0]>::default());
 
     let slower = windows_campaign(2000, 2000);
     let gate = evaluate_regression(&baseline, &slower, regression_thresholds());
@@ -808,8 +810,8 @@ fn windows_and_linux_sources_cannot_compare_even_with_identical_protocols() {
     assert!(!compare_reports(&baseline, &candidate).comparable);
     let gate = evaluate_regression(&baseline, &candidate, regression_thresholds());
     assert!(!gate.evaluated);
-    assert_eq!(gate.failures, [] as [String; 0]);
-    assert_ne!(gate.unavailable, [] as [String; 0]);
+    assert_eq!(gate.failures, <[String; 0]>::default());
+    assert_ne!(gate.unavailable, <[String; 0]>::default());
 
     let mut reference = candidate.cases.remove(0);
     reference.adapter_id = "jq-json".to_owned();
@@ -837,7 +839,7 @@ fn windows_native_evidence_requires_cpu_protocol_and_worker_identity() {
                     sample.measurement_protocol.as_mut().unwrap().rss_scope =
                         "windows-target".to_owned();
                 }
-                _ => unreachable!(),
+                _ => panic!("unexpected variant in test fixture"),
             }
         }
         assert!(
@@ -902,7 +904,7 @@ fn windows_instrumented_samples_require_native_and_publication_evidence() {
                     .unwrap()
                     .isolation_evidence = None;
             }
-            _ => unreachable!(),
+            _ => panic!("unexpected variant in test fixture"),
         }
         assert!(
             invalid.validate_for_publication().is_err(),
@@ -910,7 +912,7 @@ fn windows_instrumented_samples_require_native_and_publication_evidence() {
         );
         let gate = evaluate_regression(&report, &invalid, regression_thresholds());
         assert!(!gate.evaluated, "missing {missing}");
-        assert_eq!(gate.failures, [] as [String; 0]);
+        assert_eq!(gate.failures, <[String; 0]>::default());
     }
 }
 
@@ -1422,14 +1424,14 @@ fn rss_limited_rows_require_valid_enforcement_evidence() {
     assert!(missing.validate_authoritative_rss().is_err());
     let gate = evaluate_regression(&baseline, &missing, regression_thresholds());
     assert!(!gate.evaluated);
-    assert_eq!(gate.failures, [] as [std::string::String; 0]);
+    assert_eq!(gate.failures, <[std::string::String; 0]>::default());
 
     let mut invalid = baseline.clone();
     invalid.cases[0].instrumented_samples[1].measurement_protocol = Some(native_protocol());
     assert!(invalid.validate_authoritative_rss().is_err());
     let gate = evaluate_regression(&baseline, &invalid, regression_thresholds());
     assert!(!gate.evaluated);
-    assert_eq!(gate.failures, [] as [std::string::String; 0]);
+    assert_eq!(gate.failures, <[std::string::String; 0]>::default());
     assert!(
         gate.unavailable
             .iter()
@@ -1470,7 +1472,7 @@ fn instrumented_contracts_remain_separate_and_must_match_across_reports() {
     );
     let gate = evaluate_regression(&baseline, &candidate, regression_thresholds());
     assert!(!gate.evaluated);
-    assert_eq!(gate.failures, [] as [std::string::String; 0]);
+    assert_eq!(gate.failures, <[std::string::String; 0]>::default());
     assert!(
         gate.unavailable
             .iter()
@@ -1566,7 +1568,7 @@ fn suite_identity_prevents_cross_suite_comparison_and_regression() {
     let mut candidate = campaign("machine-a", "digest-a", 200, 2048);
     assert_ne!(
         evaluate_regression(&baseline, &candidate, regression_thresholds()).failures,
-        [] as [String; 0]
+        <[String; 0]>::default()
     );
     candidate.suite = "large-input".to_owned();
     assert!(!compare_reports(&baseline, &candidate).comparable);
@@ -1581,7 +1583,7 @@ fn suite_identity_prevents_cross_suite_comparison_and_regression() {
     );
     assert!(!gate.evaluated);
     assert!(gate.failures.is_empty(), "failures: {:?}", gate.failures);
-    assert_ne!(gate.unavailable, [] as [String; 0]);
+    assert_ne!(gate.unavailable, <[String; 0]>::default());
 }
 
 fn one_sample_campaign(wall: u128, rss: u64) -> BenchmarkCampaignReport {
@@ -1615,7 +1617,7 @@ fn quick_profile_evidence_cannot_form_a_regression_baseline_or_candidate() {
     };
     assert_ne!(
         evaluate_regression(&baseline, &candidate, thresholds.clone()).failures,
-        [] as [String; 0]
+        <[String; 0]>::default()
     );
 
     baseline.profile = "quick".to_owned();
@@ -1623,7 +1625,7 @@ fn quick_profile_evidence_cannot_form_a_regression_baseline_or_candidate() {
     let gate = evaluate_regression(&baseline, &candidate, thresholds);
     assert!(!gate.evaluated);
     assert!(gate.failures.is_empty(), "failures: {:?}", gate.failures);
-    assert_ne!(gate.unavailable, [] as [String; 0]);
+    assert_ne!(gate.unavailable, <[String; 0]>::default());
 }
 
 #[test]
@@ -1636,7 +1638,7 @@ fn quick_sampling_evidence_is_unavailable_on_either_side_of_regression() {
     };
     let comparable_gate = evaluate_regression(&baseline, &candidate, thresholds.clone());
     assert!(comparable_gate.evaluated);
-    assert_ne!(comparable_gate.failures, [] as [String; 0]);
+    assert_ne!(comparable_gate.failures, <[String; 0]>::default());
 
     for quick_baseline in [true, false] {
         let mut quick_baseline_report = baseline.clone();

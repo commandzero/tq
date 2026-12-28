@@ -43,7 +43,7 @@ fn prepare_rows(
         fs::write(&path, &bytes)?;
         let artifact = ArtifactIdentity {
             path: path.display().to_string(),
-            bytes: bytes.len() as u64,
+            bytes: u64::try_from(bytes.len())?,
             sha256: hex(&Sha256::digest(&bytes)),
         };
         formats.insert(name, (path, artifact));

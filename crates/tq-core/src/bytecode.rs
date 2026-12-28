@@ -278,7 +278,7 @@ pub(crate) enum KeyOperand {
 
 impl Bytecode {
     pub(crate) fn string(&self, index: u32) -> Option<&Arc<str>> {
-        self.strings.get(index as usize)
+        self.strings.get(crate::operand_index(index))
     }
     /// Decodes and validates a kernel bytecode word stream. This format is
     /// intended for fuzzing, persistence tests, and untrusted program rejection.
@@ -290,19 +290,19 @@ impl Bytecode {
         let source = crate::SourceId::new(0);
         let mut instructions = Vec::new();
         let mut word = 0;
-        while word < words.len() {
-            let header = words[word];
-            let opcode = (header >> 24) as u8;
-            let operand_count = usize::try_from(header & 0x00ff_ffff).unwrap_or(usize::MAX);
-            let end = word.saturating_add(1).saturating_add(operand_count);
-            if end > words.len() {
-                return Err(BytecodeError::Truncated { word });
-            }
-            let operands = &words[word + 1..end];
+        let mut remaining = words;
+        while let Some((&header, tail)) = remaining.split_first() {
+            let [opcode, ..] = header.to_be_bytes();
+            let operand_count = crate::operand_index(header & 0x00ff_ffff);
+            let (operands, rest) = tail
+                .split_at_checked(operand_count)
+                .ok_or(BytecodeError::Truncated { word })?;
+            remaining = rest;
+            let end = words.len().abs_diff(rest.len());
             let operation = decode_kernel(opcode, operands, instructions.len(), word)?;
             instructions.push(Instruction {
                 operation,
-                span: Span::new(source, word as u64, end as u64),
+                span: Span::new(source, crate::offset_u64(word), crate::offset_u64(end)),
             });
             word = end;
         }
@@ -343,20 +343,22 @@ impl Bytecode {
     ///
     /// Returns the first deterministic validation failure.
     pub fn validate(&self) -> Result<(), BytecodeError> {
-        if self.instructions.is_empty() || self.root as usize >= self.instructions.len() {
+        if self.instructions.is_empty()
+            || crate::operand_index(self.root) >= self.instructions.len()
+        {
             return Err(BytecodeError::Root { root: self.root });
         }
         for (index, instruction) in self.instructions.iter().enumerate() {
             validate_instruction(self, index, &instruction.operation)?;
         }
         for (symbol, function) in self.functions.iter().enumerate() {
-            if function.name as usize >= self.strings.len() {
+            if crate::operand_index(function.name) >= self.strings.len() {
                 return Err(BytecodeError::String {
                     instruction: symbol,
                     string: function.name,
                 });
             }
-            if function.body as usize >= self.instructions.len() {
+            if crate::operand_index(function.body) >= self.instructions.len() {
                 return Err(BytecodeError::Target {
                     instruction: symbol,
                     target: function.body,
@@ -364,7 +366,7 @@ impl Bytecode {
             }
             for parameter in &function.parameters {
                 if let Some(name) = parameter.runtime_name
-                    && name as usize >= self.strings.len()
+                    && crate::operand_index(name) >= self.strings.len()
                 {
                     return Err(BytecodeError::String {
                         instruction: symbol,
@@ -391,6 +393,10 @@ impl Bytecode {
         );
         for (symbol, function) in self.functions.iter().enumerate() {
             use std::fmt::Write as _;
+            #[allow(
+                clippy::expect_used,
+                reason = "String implements infallible fmt::Write and these fields only forward formatting errors."
+            )]
             writeln!(
                 output,
                 "function[{symbol}] body={} params={} span={}..{}",
@@ -403,6 +409,10 @@ impl Bytecode {
         }
         for (offset, instruction) in self.instructions.iter().enumerate() {
             use std::fmt::Write as _;
+            #[allow(
+                clippy::expect_used,
+                reason = "String implements infallible fmt::Write and these fields only forward formatting errors."
+            )]
             writeln!(
                 output,
                 "{offset:04} {:<40} stack={:+} span={}..{}",
@@ -508,7 +518,11 @@ impl Bytecode {
             .enumerate()
             .map(|(index, operation)| Instruction {
                 operation,
-                span: Span::new(source, index as u64, index as u64 + 1),
+                span: Span::new(
+                    source,
+                    crate::offset_u64(index),
+                    crate::offset_u64(index).checked_add(1).unwrap(),
+                ),
             })
             .collect::<Vec<_>>();
         let has_raise = instructions
@@ -737,12 +751,18 @@ impl Compiler {
                             .map(|name| self.string(name)),
                     })
                     .collect();
-                self.functions[symbol_index] = Some(UserFunction {
-                    name: self.string(&definition.name),
-                    parameters,
-                    body: function_body,
-                    span: definition.span,
-                });
+                #[allow(
+                    clippy::indexing_slicing,
+                    reason = "The symbol slot was reserved by resize before lowering the function body."
+                )]
+                {
+                    self.functions[symbol_index] = Some(UserFunction {
+                        name: self.string(&definition.name),
+                        parameters,
+                        body: function_body,
+                        span: definition.span,
+                    });
+                }
                 return self.expression(body);
             }
             ExprKind::Call {
@@ -821,6 +841,10 @@ impl Compiler {
         self.instruction(operation, expr.span)
     }
 
+    #[allow(
+        clippy::expect_used,
+        reason = "Postorder traversal emits one value per subtree before combining its two children."
+    )]
     fn comma_tree(&mut self, expr: &Expr) -> Result<u32, Box<Diagnostic>> {
         enum Work<'a> {
             Expression(&'a Expr),
@@ -849,7 +873,7 @@ impl Compiler {
             }
         }
         let root = values.pop().expect("comma tree root was lowered");
-        debug_assert_eq!(values, [] as [u32; 0]);
+        debug_assert_eq!(values, [0_u32; 0]);
         Ok(root)
     }
 
@@ -923,7 +947,7 @@ fn validate_instruction(
     operation: &Operation,
 ) -> Result<(), BytecodeError> {
     let target = |target: u32| {
-        if target as usize >= bytecode.instructions.len() {
+        if crate::operand_index(target) >= bytecode.instructions.len() {
             Err(BytecodeError::Target {
                 instruction: index,
                 target,
@@ -933,7 +957,7 @@ fn validate_instruction(
         }
     };
     let constant = |constant: u32| {
-        if constant as usize >= bytecode.constants.len() {
+        if crate::operand_index(constant) >= bytecode.constants.len() {
             Err(BytecodeError::Constant {
                 instruction: index,
                 constant,
@@ -942,16 +966,13 @@ fn validate_instruction(
             Ok(())
         }
     };
-    let string = |string: u32| {
-        if string as usize >= bytecode.strings.len() {
-            Err(BytecodeError::String {
-                instruction: index,
-                string,
-            })
-        } else {
-            Ok(())
-        }
+    let lookup = |string| {
+        bytecode.string(string).ok_or(BytecodeError::String {
+            instruction: index,
+            string,
+        })
     };
+    let string = |id| lookup(id).map(|_| ());
     match operation {
         Operation::LoadConstant(value) | Operation::Literal(value) => constant(*value)?,
         Operation::Jump(value) | Operation::Fork(value) | Operation::Catch(value) => {
@@ -1068,8 +1089,7 @@ fn validate_instruction(
             }
         }
         Operation::Call { name, arguments } => {
-            string(*name)?;
-            let name_value = &bytecode.strings[*name as usize];
+            let name_value = lookup(*name)?;
             if let Some(builtin) = BuiltinRegistry.get(name_value)
                 && !(builtin.minimum_arity..=builtin.maximum_arity).contains(&arguments.len())
             {
@@ -1084,7 +1104,7 @@ fn validate_instruction(
             }
         }
         Operation::UserCall { symbol, arguments } => {
-            let Some(function) = bytecode.functions.get(*symbol as usize) else {
+            let Some(function) = bytecode.functions.get(crate::operand_index(*symbol)) else {
                 return Err(BytecodeError::Function {
                     instruction: index,
                     symbol: *symbol,
@@ -1093,7 +1113,7 @@ fn validate_instruction(
             if function.parameters.len() != arguments.len() {
                 return Err(BytecodeError::CallArity {
                     instruction: index,
-                    name: Arc::clone(&bytecode.strings[function.name as usize]),
+                    name: Arc::clone(lookup(function.name)?),
                     arity: arguments.len(),
                 });
             }
@@ -1105,24 +1125,28 @@ fn validate_instruction(
             function,
             parameter,
         } => {
-            let Some(function_value) = bytecode.functions.get(*function as usize) else {
+            let Some(function_value) = bytecode.functions.get(crate::operand_index(*function))
+            else {
                 return Err(BytecodeError::Function {
                     instruction: index,
                     symbol: *function,
                 });
             };
-            let Some(parameter_value) = function_value.parameters.get(*parameter as usize) else {
+            let Some(parameter_value) = function_value
+                .parameters
+                .get(crate::operand_index(*parameter))
+            else {
                 return Err(BytecodeError::CallArity {
                     instruction: index,
-                    name: Arc::clone(&bytecode.strings[function_value.name as usize]),
-                    arity: *parameter as usize,
+                    name: Arc::clone(lookup(function_value.name)?),
+                    arity: crate::operand_index(*parameter),
                 });
             };
             if parameter_value.kind != ParameterKind::Filter {
                 return Err(BytecodeError::CallArity {
                     instruction: index,
-                    name: Arc::clone(&bytecode.strings[function_value.name as usize]),
-                    arity: *parameter as usize,
+                    name: Arc::clone(lookup(function_value.name)?),
+                    arity: crate::operand_index(*parameter),
                 });
             }
         }
@@ -1154,7 +1178,7 @@ fn validate_pattern(
 ) -> Result<(), BytecodeError> {
     match pattern {
         BindingPatternOperand::Variable(name) => {
-            if *name as usize >= bytecode.strings.len() {
+            if crate::operand_index(*name) >= bytecode.strings.len() {
                 return Err(BytecodeError::String {
                     instruction,
                     string: *name,
@@ -1168,7 +1192,7 @@ fn validate_pattern(
         }
         BindingPatternOperand::Object(entries) => {
             for (key, pattern) in entries {
-                if *key as usize >= bytecode.strings.len() {
+                if crate::operand_index(*key) >= bytecode.strings.len() {
                     return Err(BytecodeError::String {
                         instruction,
                         string: *key,
@@ -1192,18 +1216,40 @@ fn validate_kernel_stack(bytecode: &Bytecode) -> Result<(), BytecodeError> {
     let mut heights = vec![None; bytecode.instructions.len()];
     let mut queue = VecDeque::from([(0_usize, 0_i64)]);
     while let Some((index, height)) = queue.pop_front() {
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "Entry zero exists and push queues only targets within the parallel height and instruction tables."
+        )]
         if let Some(existing) = heights[index] {
             if existing != height {
                 return Err(BytecodeError::StackMismatch { instruction: index });
             }
             continue;
         }
-        heights[index] = Some(height);
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "The same slot was read above and the table never changes length."
+        )]
+        {
+            heights[index] = Some(height);
+        }
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "The height and instruction tables have identical lengths."
+        )]
         let operation = &bytecode.instructions[index].operation;
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Each visited instruction adds at most one stack slot, bounded by the allocated instruction count."
+        )]
         let next_height = height + i64::from(stack_effect(operation));
         if next_height < 0 {
             return Err(BytecodeError::StackUnderflow { instruction: index });
         }
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "The PC is an index into an allocated instruction slice, shorter than usize::MAX."
+        )]
         let next = index + 1;
         let mut push = |target: usize, target_height: i64| {
             if target < bytecode.instructions.len() {
@@ -1211,18 +1257,22 @@ fn validate_kernel_stack(bytecode: &Bytecode) -> Result<(), BytecodeError> {
             }
         };
         match operation {
-            Operation::Jump(target) => push(*target as usize, next_height),
+            Operation::Jump(target) => push(crate::operand_index(*target), next_height),
             Operation::Branch { truthy, falsey } => {
-                push(*truthy as usize, next_height);
-                push(*falsey as usize, next_height);
+                push(crate::operand_index(*truthy), next_height);
+                push(crate::operand_index(*falsey), next_height);
             }
             Operation::Fork(target) => {
                 push(next, next_height);
-                push(*target as usize, next_height);
+                push(crate::operand_index(*target), next_height);
             }
             Operation::Catch(target) => {
                 push(next, next_height);
-                push(*target as usize, next_height + 1);
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "Each visited instruction adds at most one stack slot, bounded by the allocated instruction count."
+                )]
+                push(crate::operand_index(*target), next_height + 1);
             }
             Operation::Return | Operation::Backtrack | Operation::Raise(_) => {}
             _ => push(next, next_height),
@@ -1263,65 +1313,20 @@ fn decode_kernel(
     instruction: usize,
     word: usize,
 ) -> Result<Operation, BytecodeError> {
-    let expected = |count: usize| {
-        if operands.len() == count {
-            Ok(())
-        } else {
-            Err(BytecodeError::OperandCount { instruction })
-        }
-    };
-    Ok(match opcode {
-        0 => {
-            expected(0)?;
-            Operation::LoadInput
-        }
-        1 => {
-            expected(1)?;
-            Operation::LoadConstant(operands[0])
-        }
-        2 => {
-            expected(0)?;
-            Operation::Duplicate
-        }
-        3 => {
-            expected(0)?;
-            Operation::Pop
-        }
-        4 => {
-            expected(1)?;
-            Operation::Jump(operands[0])
-        }
-        5 => {
-            expected(2)?;
-            Operation::Branch {
-                truthy: operands[0],
-                falsey: operands[1],
-            }
-        }
-        6 => {
-            expected(1)?;
-            Operation::Fork(operands[0])
-        }
-        7 => {
-            expected(0)?;
-            Operation::Backtrack
-        }
-        8 => {
-            expected(0)?;
-            Operation::Return
-        }
-        9 => {
-            expected(1)?;
-            Operation::Raise(operands[0])
-        }
-        10 => {
-            expected(1)?;
-            Operation::Catch(operands[0])
-        }
-        11 => {
-            expected(0)?;
-            Operation::EndCatch
-        }
+    Ok(match (opcode, operands) {
+        (0, []) => Operation::LoadInput,
+        (1, &[value]) => Operation::LoadConstant(value),
+        (2, []) => Operation::Duplicate,
+        (3, []) => Operation::Pop,
+        (4, &[target]) => Operation::Jump(target),
+        (5, &[truthy, falsey]) => Operation::Branch { truthy, falsey },
+        (6, &[target]) => Operation::Fork(target),
+        (7, []) => Operation::Backtrack,
+        (8, []) => Operation::Return,
+        (9, &[value]) => Operation::Raise(value),
+        (10, &[target]) => Operation::Catch(target),
+        (11, []) => Operation::EndCatch,
+        (0..=11, _) => return Err(BytecodeError::OperandCount { instruction }),
         _ => return Err(BytecodeError::UnknownOpcode { opcode, word }),
     })
 }
@@ -1547,6 +1552,25 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn decoder_preserves_word_offsets_and_distinguishes_invalid_arity() {
+        let words = [0, (5 << 24) | 2, 2, 2, 7 << 24];
+        let code = Bytecode::decode(&words).unwrap();
+        assert_eq!(code.encode_kernel().unwrap(), words);
+        assert_eq!(
+            code.instructions[1].span,
+            Span::new(crate::SourceId::new(0), 1, 4)
+        );
+        assert_eq!(
+            Bytecode::decode(&[0, (5 << 24) | 1, 0]).unwrap_err(),
+            BytecodeError::OperandCount { instruction: 1 }
+        );
+        assert_eq!(
+            Bytecode::decode(&[0, u32::MAX]).unwrap_err(),
+            BytecodeError::Truncated { word: 1 }
+        );
     }
 
     #[test]

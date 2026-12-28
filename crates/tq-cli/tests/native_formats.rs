@@ -146,8 +146,8 @@ fn proxy_stream_inputs_accepts_a_detected_empty_json_sequence() {
         tq_cli::run_with_io(command, &mut b"\x1e".as_slice(), &mut output, &mut errors).unwrap(),
         tq_cli::ExitStatus::Success
     );
-    assert_eq!(output, [] as [u8; 0]);
-    assert_eq!(errors, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
+    assert_eq!(errors, <[u8; 0]>::default());
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn json_sequence_input_stream_records_share_the_query_cursor() {
         let mut errors = Vec::new();
         tq_cli::run_with_io(command, &mut input, &mut output, &mut errors).unwrap();
         assert_eq!(output, expected.as_bytes(), "{query}");
-        assert_eq!(errors, [] as [u8; 0]);
+        assert_eq!(errors, <[u8; 0]>::default());
     }
 }
 
@@ -194,7 +194,7 @@ fn json_sequence_input_stream_cursor_consumes_files_in_order() {
     let mut errors = Vec::new();
     tq_cli::run_with_io(command, &mut b"".as_slice(), &mut output, &mut errors).unwrap();
     assert_eq!(output, b"[[[0],1],[[0]],[[0],2],[[0]]]\n");
-    assert_eq!(errors, [] as [u8; 0]);
+    assert_eq!(errors, <[u8; 0]>::default());
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn json_sequence_input_stream_errors_reset_paths_between_recoverable_failures() 
     )
     .unwrap();
     assert_eq!(output, b"[[0],1]\n[\"Invalid numeric literal at line 1, column 11 (need RS to resync)\",[1]]\n[\"Invalid numeric literal at line 1, column 13 (need RS to resync)\",[]]\n");
-    assert_eq!(errors, [] as [u8; 0]);
+    assert_eq!(errors, <[u8; 0]>::default());
 }
 
 #[test]
@@ -286,7 +286,7 @@ fn delimited_output_preserves_header_across_sources_and_proxy_bytes_with_one_bud
             assert!(output.starts_with(b"a,b\n1,2\ninvalid\n"));
             assert!(output.len() <= 19);
         }
-        assert_eq!(errors, [] as [u8; 0]);
+        assert_eq!(errors, <[u8; 0]>::default());
     }
 }
 
@@ -311,7 +311,7 @@ fn json_sequence_input_stream_slurp_is_one_input_in_the_shared_cursor() {
         )
         .unwrap();
         assert_eq!(output, expected.as_bytes(), "{query}");
-        assert_eq!(errors, [] as [u8; 0]);
+        assert_eq!(errors, <[u8; 0]>::default());
     }
 }
 
@@ -338,7 +338,7 @@ fn json_sequence_input_stream_errors_are_values_on_the_remaining_cursor() {
     )
     .unwrap();
     assert_eq!(output, b"[[[0],1],[\"Invalid numeric literal at line 1, column 11 (need RS to resync)\",[1]],[[],2]]\n");
-    assert_eq!(errors, [] as [u8; 0]);
+    assert_eq!(errors, <[u8; 0]>::default());
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn proxy_stream_slurp_preserves_invalid_json_source_bytes() {
         tq_cli::run_with_io(command, &mut input.as_slice(), &mut output, &mut errors).unwrap();
     assert_eq!(status, tq_cli::ExitStatus::Success);
     assert_eq!(output, input);
-    assert_eq!(errors, [] as [u8; 0]);
+    assert_eq!(errors, <[u8; 0]>::default());
 }
 
 #[test]
@@ -378,7 +378,7 @@ fn json_sequence_input_frame_limit_is_fatal_even_with_a_later_separator() {
     let mut output = Vec::new();
     let error = tq_cli::run_with_io(command, &mut input, &mut output, &mut Vec::new()).unwrap_err();
     assert_eq!(error.status(), tq_cli::ExitStatus::Resource);
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
 }
 
 #[test]
@@ -397,7 +397,7 @@ fn json_sequence_stream_enforces_input_byte_limit() {
     let mut output = Vec::new();
     let error = tq_cli::run_with_io(command, &mut input, &mut output, &mut Vec::new()).unwrap_err();
     assert_eq!(error.status(), tq_cli::ExitStatus::Resource);
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
 }
 
 #[test]
@@ -504,7 +504,7 @@ fn seq_defaults_to_toon_and_accepts_json_output_in_either_order() {
     let mut errors = Vec::new();
     tq_cli::run_with_io(command, &mut input, &mut output, &mut errors).unwrap();
     assert_eq!(output, b"\x1e{\"a\":1}\n\x1e{\"b\":2}\n");
-    assert_eq!(errors, [] as [u8; 0]);
+    assert_eq!(errors, <[u8; 0]>::default());
 }
 
 #[test]
@@ -530,7 +530,7 @@ fn json_sequence_output_uses_json_formatting_controls() {
     let mut errors = Vec::new();
     tq_cli::run_with_io(command, &mut input, &mut output, &mut errors).unwrap();
     assert_eq!(output, b"\x1e{\n \"a\": \"\\u00e9\"\n}\n");
-    assert_eq!(errors, [] as [u8; 0]);
+    assert_eq!(errors, <[u8; 0]>::default());
 }
 
 #[test]
@@ -563,7 +563,7 @@ fn null_input_runs_once_but_leaves_documents_available_to_input_functions() {
             tq_cli::ExitStatus::Success
         );
         assert_eq!(String::from_utf8(output).unwrap(), expected, "{query}");
-        assert_eq!(errors, [] as [u8; 0]);
+        assert_eq!(errors, <[u8; 0]>::default());
     }
 }
 
@@ -578,7 +578,7 @@ fn event_input_resets_paths_for_each_json_document() {
         String::from_utf8(output).unwrap(),
         "[[\"a\"],1]\n[[\"a\"]]\n[[\"b\"],2]\n[[\"b\"]]\n"
     );
-    assert_eq!(errors, [] as [u8; 0]);
+    assert_eq!(errors, <[u8; 0]>::default());
 }
 
 #[test]
@@ -592,7 +592,7 @@ fn event_input_retains_jq_error_value_mapping() {
         String::from_utf8(output).unwrap(),
         "[[0],1]\n[\"Invalid numeric literal at line 1, column 8\",[1]]\n"
     );
-    assert_eq!(errors, [] as [u8; 0]);
+    assert_eq!(errors, <[u8; 0]>::default());
 }
 
 #[test]
@@ -621,7 +621,7 @@ fn json_sequence_input_functions_raise_parse_failures() {
     let mut errors = Vec::new();
     let error = tq_cli::run_with_io(command, &mut input, &mut output, &mut errors).unwrap_err();
     assert_eq!(error.status(), tq_cli::ExitStatus::Runtime);
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
     assert!(
         errors.is_empty(),
         "query errors must not also emit recovery warnings"
@@ -714,7 +714,7 @@ fn json_sequence_input_keeps_prior_warnings_before_a_fatal_resource_error() {
     let mut errors = Vec::new();
     let error = tq_cli::run_with_io(command, &mut input, &mut output, &mut errors).unwrap_err();
     assert_eq!(error.status(), tq_cli::ExitStatus::Resource);
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
     assert!(
         String::from_utf8(errors)
             .unwrap()

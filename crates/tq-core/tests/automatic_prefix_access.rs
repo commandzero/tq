@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Regression coverage for one-step automatic prefix access programs.
 
 use std::collections::BTreeMap;
@@ -56,6 +58,10 @@ fn prefix_for<M>(
     ))
 }
 
+#[allow(
+    clippy::panic_in_result_fn,
+    reason = "A non-stream plan is a broken test setup, distinct from the VM errors under test."
+)]
 fn prefix(plan: &AutomaticPlan, component: usize, input: Value) -> Result<Vec<Value>, VmError> {
     match plan {
         AutomaticPlan::Events(plan) => prefix_for(plan, component, input),

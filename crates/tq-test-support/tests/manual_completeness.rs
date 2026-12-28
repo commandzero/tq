@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! The semantic completeness ledger must reference executable catalog cases.
 
 use std::collections::BTreeSet;
@@ -8,6 +10,10 @@ fn is_identifier_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Byte positions and nesting counts are bounded by fixture lengths. Two allocated slice lengths fit in usize and backward steps are guarded."
+)]
 fn skip_quoted(query: &[u8], mut offset: usize) -> usize {
     debug_assert_eq!(query[offset], b'"');
     offset += 1;
@@ -21,6 +27,10 @@ fn skip_quoted(query: &[u8], mut offset: usize) -> usize {
     query.len()
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Byte positions and nesting counts are bounded by fixture lengths. Two allocated slice lengths fit in usize and backward steps are guarded."
+)]
 fn skip_comment(query: &[u8], mut offset: usize) -> usize {
     debug_assert_eq!(query[offset], b'#');
     while offset < query.len() && query[offset] != b'\n' {
@@ -29,6 +39,10 @@ fn skip_comment(query: &[u8], mut offset: usize) -> usize {
     offset
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Byte positions and nesting counts are bounded by fixture lengths. Two allocated slice lengths fit in usize and backward steps are guarded."
+)]
 fn matching_parenthesis(query: &[u8], opening: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut offset = opening;
@@ -56,6 +70,10 @@ fn matching_parenthesis(query: &[u8], opening: usize) -> Option<usize> {
     None
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Byte positions and nesting counts are bounded by fixture lengths. Two allocated slice lengths fit in usize and backward steps are guarded."
+)]
 fn call_argument_count(query: &[u8], opening: usize, closing: usize) -> usize {
     let mut nested = 0usize;
     let mut separators = 0usize;
@@ -91,6 +109,10 @@ fn call_argument_count(query: &[u8], opening: usize, closing: usize) -> usize {
 /// semicolon-delimited argument count. This intentionally stays local to the
 /// evidence gate: tq-core's AST is crate-private and exposing it solely for a
 /// fixture validator would make the production API shallower.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Byte positions and nesting counts are bounded by fixture lengths. Two allocated slice lengths fit in usize and backward steps are guarded."
+)]
 fn query_calls_arity(query: &str, name: &str, arity: usize) -> bool {
     let query = query.as_bytes();
     let name = name.as_bytes();
@@ -148,13 +170,13 @@ fn query_calls_arity(query: &str, name: &str, arity: usize) -> bool {
 fn focused_function_body<'a>(source: &'a str, test_name: &str) -> Option<&'a str> {
     let marker = format!("fn {test_name}(");
     let start = source.find(&marker)?;
-    let remainder = &source[start..];
+    let remainder = source.get(start..)?;
     let end = [remainder.find("\n#[test]"), remainder.find("\nfn ")]
         .into_iter()
         .flatten()
         .min()
         .unwrap_or(remainder.len());
-    Some(&remainder[..end])
+    remainder.get(..end)
 }
 
 fn root() -> &'static Path {

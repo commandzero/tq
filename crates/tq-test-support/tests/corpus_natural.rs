@@ -13,7 +13,10 @@ fn source_preparation_preserves_every_exact_byte_and_feature() {
 
     let manifest =
         build_source_snapshot(support::snapshot_input(source.clone())).expect("manifest");
-    assert_eq!(manifest.artifacts.source_json.bytes, natural.len() as u64);
+    assert_eq!(
+        manifest.artifacts.source_json.bytes,
+        u64::try_from(natural.len()).unwrap()
+    );
     assert_eq!(manifest.document.logical_records, 3);
     assert_eq!(std::fs::read(source).expect("source remains"), natural);
 }

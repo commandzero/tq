@@ -439,6 +439,10 @@ impl ModuleLoader {
         while let Some((mut node, ready)) = pending.pop() {
             if ready {
                 let slots = expansion_children(&mut node);
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "Postorder expansion has already emitted one child per slot."
+                )]
                 let offset = output.len() - slots.len();
                 for (slot, child) in slots.into_iter().zip(output.drain(offset..)) {
                     *slot = child;
@@ -462,6 +466,10 @@ impl ModuleLoader {
                 pending.extend(children.into_iter().rev().map(|child| (child, false)));
             }
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "A successful expansion always emits its root last."
+        )]
         Ok(output.pop().expect("expanded root"))
     }
 
@@ -506,7 +514,10 @@ impl ModuleLoader {
     ) -> Result<CachedModule, Box<Diagnostic>> {
         let canonical = self.resolve_path(requested, metadata, span)?;
         if let Some(position) = self.stack.iter().position(|path| path == &canonical) {
-            let mut cycle = self.stack[position..]
+            let mut cycle = self
+                .stack
+                .split_at(position)
+                .1
                 .iter()
                 .map(|path| path.display().to_string())
                 .collect::<Vec<_>>();
@@ -724,11 +735,17 @@ impl ModuleLoader {
                 }
                 Component::ParentDir => nesting = nesting.saturating_sub(1),
                 Component::CurDir => {}
-                Component::RootDir | Component::Prefix(_) => unreachable!(),
+                Component::RootDir | Component::Prefix(_) => {
+                    return Err(module_error(
+                        "TQ-MODULE-CONFINEMENT-001",
+                        format!("module path {requested:?} escapes configured roots"),
+                        span,
+                    ));
+                }
             }
         }
         let components = requested_path.components().collect::<Vec<_>>();
-        if components.windows(2).any(|pair| pair[0] == pair[1]) {
+        if components.array_windows::<2>().any(|[a, b]| a == b) {
             return Err(module_error(
                 "TQ-MODULE-PATH-001",
                 format!("module path {requested:?} repeats a component"),
@@ -744,11 +761,11 @@ impl ModuleLoader {
                 span,
             )?;
             for root in metadata_roots {
-                if root.is_none() {
+                let Some(root) = root else {
                     terminated = true;
                     break;
-                }
-                roots.push(root.expect("non-empty search root"));
+                };
+                roots.push(root);
             }
         }
         if !terminated {
@@ -779,11 +796,16 @@ impl ModuleLoader {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or(requested);
+        let extension = extensions.first().ok_or_else(|| {
+            module_error(
+                "TQ-MODULE-PATH-001",
+                "missing module extension".to_owned(),
+                span,
+            )
+        })?;
         for root in &roots {
-            let direct = append_module_extension(&root.join(requested), extensions[0]);
-            let nested = root
-                .join(requested)
-                .join(format!("{leaf}.{}", extensions[0]));
+            let direct = append_module_extension(&root.join(requested), extension);
+            let nested = root.join(requested).join(format!("{leaf}.{extension}"));
             for candidate in [direct, nested] {
                 let Ok(canonical) = fs::canonicalize(&candidate) else {
                     continue;
@@ -963,11 +985,12 @@ pub(crate) fn replace_location_variables(expr: &mut Expr, source_name: &str, sou
             let offset = usize::try_from(expr.span.start)
                 .unwrap_or(source_text.len())
                 .min(source_text.len());
-            let line = source_text[..offset]
-                .bytes()
-                .filter(|byte| *byte == b'\n')
-                .count()
-                + 1;
+            let line = source_text
+                .as_bytes()
+                .split_at(offset)
+                .0
+                .split(|&byte| byte == b'\n')
+                .count();
             let file = if source_name == "<command-line>" {
                 "<top-level>"
             } else {
@@ -975,10 +998,7 @@ pub(crate) fn replace_location_variables(expr: &mut Expr, source_name: &str, sou
             };
             expr.kind = ExprKind::Literal(Value::object(crate::Object::from_iter([
                 (Arc::from("file"), Value::string(file)),
-                (
-                    Arc::from("line"),
-                    Value::Number(Number::parse(&line.to_string()).expect("line number is valid")),
-                ),
+                (Arc::from("line"), Value::Number(Number::from_usize(line))),
             ])));
         }
     });
@@ -1132,6 +1152,10 @@ fn constant_value(expr: &Expr) -> Option<Value> {
                 }
             }
             Task::Insert(mut object, key, remaining) => {
+                #[allow(
+                    clippy::expect_used,
+                    reason = "Each constant object entry schedules exactly one value before assembly."
+                )]
                 object.insert(Arc::clone(key), output.pop().expect("constant entry value"));
                 pending.push(Task::Object(object, remaining));
             }
@@ -1215,6 +1239,10 @@ fn hex_digest(bytes: &[u8]) -> String {
     let mut output = String::with_capacity(64);
     for byte in digest {
         use std::fmt::Write as _;
+        #[allow(
+            clippy::expect_used,
+            reason = "Hex formatting a byte into a String cannot fail."
+        )]
         write!(output, "{byte:02x}").expect("writing to String cannot fail");
     }
     output
@@ -1381,10 +1409,22 @@ fn optimize_resolved(expr: &mut Expr, rewrites: &mut Vec<OptimizerRewrite>) {
         };
         if let Some(span) = span {
             let ExprKind::Pipe(left, length) = work::take(expr).kind else {
-                unreachable!()
+                #[allow(
+                    clippy::unreachable,
+                    reason = "The immediately preceding shape match requires both pipes before moving the expression."
+                )]
+                {
+                    unreachable!()
+                }
             };
             let ExprKind::Pipe(array, _) = left.kind else {
-                unreachable!()
+                #[allow(
+                    clippy::unreachable,
+                    reason = "The immediately preceding shape match requires both pipes before moving the expression."
+                )]
+                {
+                    unreachable!()
+                }
             };
             expr.kind = ExprKind::Pipe(array, length);
             rewrites.push(OptimizerRewrite {
@@ -1499,6 +1539,10 @@ impl Resolver {
                         expr.span,
                     )
                 })?;
+                #[allow(
+                    clippy::expect_used,
+                    reason = "A u64 line number has at most 20 decimal digits, within the default literal limits."
+                )]
                 let line = Number::parse(&source.line(expr.span.start).to_string())
                     .expect("source line is an admitted number");
                 let file = if source.name.as_ref() == "<command-line>" {

@@ -15,9 +15,7 @@ fuzz_target!(|data: &[u8]| {
         2 => format!(
             "def step(f; $n): if $n == 0 then . else f | step(f; $n - 1) end; {{a:0,b:1}} | map_values(step(. + 1; {depth}))"
         ),
-        3 => format!(
-            "def predicate: . < {depth}; [0,1,2,3] | [.[] | select(predicate)]"
-        ),
+        3 => format!("def predicate: . < {depth}; [0,1,2,3] | [.[] | select(predicate)]"),
         _ => "def key: .; [3,1,2] | sort_by(key)".to_owned(),
     };
     let Ok(parsed) = parse(&query) else {

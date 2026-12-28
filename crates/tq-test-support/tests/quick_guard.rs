@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! End-to-end quick guard behavior with real sleeping processes.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

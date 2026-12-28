@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM regressions for input origins through wrapper and destructuring paths.
 
 use tq_core::{ResolveOptions, Value, Vm, VmError, VmLimits, analyze, parse, resolve};

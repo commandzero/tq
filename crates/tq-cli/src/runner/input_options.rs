@@ -29,7 +29,10 @@ impl<'a> DocumentReadOptions<'a> {
         format: InputFormat,
     ) -> Result<SelectedInput, FormatError> {
         NativeFormat::from_input(format)
-            .expect("input is committed")
+            .ok_or_else(|| FormatError::Parse {
+                format,
+                message: "missing committed input format".to_owned(),
+            })?
             .select_input(decode_options(self, format), InputRepresentation::Documents)
             .map(|input| input.with_jq_json_line_numbers(self.jq_json_line_numbers))
     }

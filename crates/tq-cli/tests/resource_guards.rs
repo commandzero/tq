@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! CLI-level early-consumer guards keep large lazy branches bounded.
 
 use std::{
@@ -22,7 +24,9 @@ fn run_with_deadline(args: &[&str], input: &[u8]) -> Output {
 }
 
 fn wait_with_deadline(mut child: Child, timeout: Duration) -> Output {
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .expect("test timeout fits the monotonic clock");
     loop {
         if child.try_wait().expect("poll resource guard").is_some() {
             return child

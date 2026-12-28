@@ -112,7 +112,10 @@ impl PreparationArena {
         if state.active_nesting >= self.limits.nesting {
             return Err(SpoolError::NestingLimit);
         }
-        state.active_nesting += 1;
+        state.active_nesting = state
+            .active_nesting
+            .checked_add(1)
+            .ok_or(SpoolError::NestingLimit)?;
         state.observations.nesting_high_water = state
             .observations
             .nesting_high_water
@@ -235,7 +238,7 @@ impl PreparationMemory {
     /// Releases retained bytes after a storage buffer moves to disk.
     pub(crate) fn shrink(&mut self, bytes: usize) {
         let released = bytes.min(self.bytes);
-        self.bytes -= released;
+        self.bytes = self.bytes.abs_diff(released);
         self.arena.release_memory(released);
     }
 }
@@ -344,7 +347,7 @@ struct PublicationProgress<'a, W> {
 impl<W: Write> Write for PublicationProgress<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let count = self.output.write(bytes)?;
-        self.written = self.written.saturating_add(count as u64);
+        self.written = self.written.saturating_add(crate::byte_count(count));
         Ok(count)
     }
 
@@ -462,8 +465,8 @@ impl PublicationBuffer {
                     if read == 0 {
                         break;
                     }
-                    progress.write_all(&chunk[..read])?;
-                    copied = copied.saturating_add(read as u64);
+                    progress.write_all(chunk.split_at(read).0)?;
+                    copied = copied.saturating_add(crate::byte_count(read));
                 }
                 self.arena.replayed_spool(copied);
             } else {
@@ -486,8 +489,8 @@ impl PublicationBuffer {
         if bytes.is_empty() {
             return Ok(());
         }
-        let next = self.bytes.saturating_add(bytes.len() as u64);
-        self.arena.record_output(bytes.len() as u64)?;
+        let next = self.bytes.saturating_add(crate::byte_count(bytes.len()));
+        self.arena.record_output(crate::byte_count(bytes.len()))?;
         if self.spool.is_none() {
             let needed = self.memory.len().saturating_add(bytes.len());
             if needed > self.config.memory_threshold_bytes {
@@ -510,21 +513,21 @@ impl PublicationBuffer {
                 } else {
                     let actual = self.memory.capacity().saturating_sub(previous);
                     if actual <= reserved {
-                        self.memory_charge.shrink(reserved - actual);
+                        self.memory_charge.shrink(reserved.abs_diff(actual));
                     } else {
-                        self.memory_charge.grow(actual - reserved)?;
+                        self.memory_charge.grow(actual.abs_diff(reserved))?;
                     }
                 }
             }
         }
         if let Some(spool) = &mut self.spool {
             if next > self.config.maximum_spool_bytes
-                || !self.arena.can_write_spool(bytes.len() as u64)
+                || !self.arena.can_write_spool(crate::byte_count(bytes.len()))
             {
                 return Err(SpoolError::Limit);
             }
             spool.file.write_all(bytes)?;
-            self.arena.wrote_spool(bytes.len() as u64);
+            self.arena.wrote_spool(crate::byte_count(bytes.len()));
         } else {
             self.memory.extend_from_slice(bytes);
         }
@@ -536,7 +539,7 @@ impl PublicationBuffer {
         if !self.config.allow_spool {
             return Err(SpoolError::Disabled);
         }
-        let bytes = self.memory.len() as u64;
+        let bytes = crate::byte_count(self.memory.len());
         if bytes > self.config.maximum_spool_bytes || !self.arena.can_write_spool(bytes) {
             return Err(SpoolError::Limit);
         }
@@ -677,7 +680,7 @@ impl PreparedKeySet {
                 if length == key.len() {
                     let mut candidate = vec![0_u8; length];
                     run.file.read_exact(&mut candidate)?;
-                    replayed = replayed.saturating_add(length as u64);
+                    replayed = replayed.saturating_add(crate::byte_count(length));
                     if candidate == key.as_bytes() {
                         self.arena.replayed_spool(replayed);
                         return Ok(true);
@@ -686,7 +689,7 @@ impl PreparedKeySet {
                     run.file.seek(SeekFrom::Current(
                         i64::try_from(length).map_err(|_| SpoolError::Limit)?,
                     ))?;
-                    replayed = replayed.saturating_add(length as u64);
+                    replayed = replayed.saturating_add(crate::byte_count(length));
                 }
             }
         }
@@ -704,7 +707,7 @@ impl PreparedKeySet {
         let mut run = create_spool(&self.config.spool_directory)?;
         let mut written = 0_u64;
         for key in &memory {
-            let bytes = 8_u64.saturating_add(key.len() as u64);
+            let bytes = 8_u64.saturating_add(crate::byte_count(key.len()));
             if !self.arena.can_write_spool(bytes) {
                 return Err(SpoolError::Limit);
             }
@@ -721,7 +724,7 @@ impl PreparedKeySet {
     }
 
     fn write_single_key_run(&mut self, key: &str) -> Result<(), SpoolError> {
-        let bytes = 8_u64.saturating_add(key.len() as u64);
+        let bytes = 8_u64.saturating_add(crate::byte_count(key.len()));
         if bytes > self.config.maximum_spool_bytes || !self.arena.can_write_spool(bytes) {
             return Err(SpoolError::Limit);
         }
@@ -741,6 +744,10 @@ impl PreparedKeySet {
         }
     }
 
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "bloom_positions reduces each bit position modulo the nonempty bit set length."
+    )]
     fn bloom_might_contain(&self, key: &str) -> bool {
         self.bloom.is_empty()
             || bloom_positions(key, self.bloom.len())
@@ -759,7 +766,7 @@ impl Drop for PreparedKeySet {
 fn key_set_charge(key: &str) -> usize {
     key.len()
         .saturating_add(std::mem::size_of::<Arc<str>>())
-        .saturating_add(4 * std::mem::size_of::<usize>())
+        .saturating_add(std::mem::size_of::<[usize; 4]>())
 }
 
 fn bloom_positions(key: &str, bytes: usize) -> [usize; 3] {
@@ -773,6 +780,10 @@ fn bloom_positions(key: &str, bytes: usize) -> [usize; 3] {
     key.hash(&mut second);
     let second = second.finish() | 1;
     [0_u64, 1, 2].map(|step| {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "The bloom modulus is at least one by construction."
+        )]
         usize::try_from(first.wrapping_add(step.wrapping_mul(second)) % bits_u64).unwrap_or(0)
     })
 }
@@ -781,8 +792,14 @@ fn bloom_insert(bloom: &mut [u8], key: &str) {
     if bloom.is_empty() {
         return;
     }
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "bloom_positions reduces each bit position modulo the nonempty bit set length."
+    )]
     for position in bloom_positions(key, bloom.len()) {
-        bloom[position / 8] |= 1 << (position % 8);
+        {
+            bloom[position / 8] |= 1 << (position % 8);
+        }
     }
 }
 
@@ -991,9 +1008,9 @@ impl PreparedArray {
             Layout::Empty => {}
             Layout::Scalars => {
                 output.write_all(b" ")?;
-                let mut index = 0_usize;
+                let mut first = true;
                 self.for_each_record(|record| {
-                    if index != 0 {
+                    if !first {
                         let mut bytes = [0_u8; 4];
                         write_span(
                             &mut output,
@@ -1012,14 +1029,14 @@ impl PreparedArray {
                         writer::ScalarContext::Array,
                         palette,
                     )?;
-                    index += 1;
+                    first = false;
                     Ok(())
                 })?;
             }
             Layout::Tabular(schema) => {
                 self.for_each_value(|value| {
                     let Value::Object(object) = value else {
-                        unreachable!("layout tracked during preparation")
+                        return Err(SpoolError::Decode("expected a tabular object"));
                     };
                     output.write_all(b"\n")?;
                     for _ in 0..writer_config.indent_size {
@@ -1172,23 +1189,15 @@ struct LineIndentWriter<'a, W> {
 
 impl<W: Write> Write for LineIndentWriter<'_, W> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let mut start = 0;
-        while start < buffer.len() {
+        for part in buffer.split_inclusive(|&byte| byte == b'\n') {
             if self.line_start {
                 for _ in 0..self.indentation {
                     self.output.write_all(b" ")?;
                 }
                 self.line_start = false;
             }
-            if let Some(relative) = buffer[start..].iter().position(|byte| *byte == b'\n') {
-                let end = start + relative + 1;
-                self.output.write_all(&buffer[start..end])?;
-                self.line_start = true;
-                start = end;
-            } else {
-                self.output.write_all(&buffer[start..])?;
-                break;
-            }
+            self.output.write_all(part)?;
+            self.line_start = part.ends_with(b"\n");
         }
         Ok(buffer.len())
     }
@@ -1221,7 +1230,7 @@ fn decoded_value_charge(encoded_bytes: usize) -> Result<usize, SpoolError> {
 }
 
 fn write_record(mut writer: impl Write, bytes: &[u8]) -> Result<(), io::Error> {
-    writer.write_all(&(bytes.len() as u64).to_le_bytes())?;
+    writer.write_all(&(crate::byte_count(bytes.len())).to_le_bytes())?;
     writer.write_all(bytes)
 }
 
@@ -1269,19 +1278,18 @@ fn schema_memory_estimate(object: &Object) -> Result<usize, SpoolError> {
             .ok_or(SpoolError::MemoryLimit)?;
         let mut bytes = std::mem::size_of::<RowSchema>();
         for (key, value) in object {
-            let key_bytes = key
-                .len()
-                .saturating_add(std::mem::align_of::<usize>() - 1)
-                .saturating_div(std::mem::align_of::<usize>())
-                .saturating_mul(std::mem::align_of::<usize>())
-                .saturating_add(2 * std::mem::size_of::<usize>());
+            let key_bytes = crate::schema::retained_key_bytes(key);
             bytes = bytes
                 .checked_add(std::mem::size_of::<crate::schema::FieldSchema>())
                 .and_then(|bytes| bytes.checked_add(key_bytes))
                 .ok_or(SpoolError::MemoryLimit)?;
             if let Value::Object(nested) = value {
                 bytes = bytes
-                    .checked_add(visit(nested, depth + 1, fields)?)
+                    .checked_add(visit(
+                        nested,
+                        depth.checked_add(1).ok_or(SpoolError::MemoryLimit)?,
+                        fields,
+                    )?)
                     .ok_or(SpoolError::MemoryLimit)?;
             }
         }
@@ -1290,7 +1298,7 @@ fn schema_memory_estimate(object: &Object) -> Result<usize, SpoolError> {
 
     let mut fields = 0;
     visit(object, 1, &mut fields)?
-        .checked_add(2 * std::mem::size_of::<usize>())
+        .checked_add(std::mem::size_of::<[usize; 2]>())
         .ok_or(SpoolError::MemoryLimit)
 }
 
@@ -1320,6 +1328,10 @@ mod tests {
     };
     use crate::WriterConfig;
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The test scanner advances across known SGR pairs or single bytes in an allocated fixture."
+    )]
     fn strip_sgr(bytes: &[u8]) -> Vec<u8> {
         let mut output = Vec::with_capacity(bytes.len());
         let mut index = 0;
@@ -1619,7 +1631,7 @@ mod tests {
             publication.publish_single(&mut output, 2),
             Err(PublicationError::Cardinality(_))
         ));
-        assert_eq!(output, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
 
         publication.publish_single(&mut output, 1).unwrap();
         assert_eq!(output, b"abcdef");

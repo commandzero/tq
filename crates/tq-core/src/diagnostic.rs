@@ -65,9 +65,9 @@ pub(crate) struct SourceLineIndex {
 impl SourceLineIndex {
     pub(crate) fn new(text: &str) -> Self {
         let mut starts = vec![0];
-        for (index, byte) in text.bytes().enumerate() {
+        for (index, byte) in (1..).zip(text.bytes()) {
             if byte == b'\n' {
-                starts.push(u64::try_from(index + 1).unwrap_or(u64::MAX));
+                starts.push(index);
             }
         }
         Self {
@@ -85,6 +85,10 @@ impl SourceLineIndex {
             .saturating_sub(1)
     }
 
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "Line zero is always present and line_index selects the last start at or before the offset."
+    )]
     fn start(&self, line_index: usize) -> u64 {
         self.starts[line_index]
     }
@@ -138,22 +142,24 @@ impl SourceFile {
     /// Maps a byte offset to a line and Unicode-scalar column.
     #[must_use]
     pub fn position(&self, byte: u64) -> SourcePosition {
-        let byte = byte.min(u64::try_from(self.text.len()).unwrap_or(u64::MAX));
-        let byte = u64::try_from(floor_char_boundary(
-            &self.text,
-            usize::try_from(byte).unwrap_or(self.text.len()),
-        ))
-        .unwrap_or(u64::MAX);
+        let end = self
+            .text
+            .floor_char_boundary(usize::try_from(byte).unwrap_or(self.text.len()));
+        let byte = crate::offset_u64(end);
         let line_index = self.line_index.line_index(byte);
         let line_start = self.line_index.start(line_index);
         let start = usize::try_from(line_start).unwrap_or(self.text.len());
-        let end = usize::try_from(byte).unwrap_or(self.text.len());
-        let column = self.text[start..end].chars().count() as u64 + 1;
-        SourcePosition {
-            byte,
-            line: line_index as u64 + 1,
-            column,
-        }
+        let (prefix, _) = self.text.split_at(end);
+        let (_, line) = prefix.split_at(start);
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Both counts are at most the str length, bounded by isize::MAX."
+        )]
+        let (line, column) = (
+            crate::offset_u64(line_index) + 1,
+            crate::offset_u64(line.chars().count()) + 1,
+        );
+        SourcePosition { byte, line, column }
     }
 
     /// Renders bounded context around a span.
@@ -168,25 +174,28 @@ impl SourceFile {
         let end = usize::try_from(span.end)
             .unwrap_or(self.text.len())
             .min(self.text.len());
-        let start = floor_char_boundary(&self.text, start);
-        let end = floor_char_boundary(&self.text, end).max(start);
-        let line_start = self.text[..start].rfind('\n').map_or(0, |index| index + 1);
-        let line_end = self.text[end..]
+        let start = self.text.floor_char_boundary(start);
+        let end = self.text.floor_char_boundary(end).max(start);
+        let (before, _) = self.text.split_at(start);
+        let (_, after) = self.text.split_at(end);
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "The found newline is within the original allocated string."
+        )]
+        let line_start = before.rfind('\n').map_or(0, |index| index + 1);
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "The suffix begins at end and its newline is within the original string."
+        )]
+        let line_end = after
             .find('\n')
             .map_or(self.text.len(), |index| end + index);
-        let line = &self.text[line_start..line_end];
+        let line = self.text.split_at(line_end).0.split_at(line_start).1;
         if line.chars().count() <= maximum_chars {
             return line.to_owned();
         }
         line.chars().take(maximum_chars).collect::<String>() + "…"
     }
-}
-
-fn floor_char_boundary(text: &str, mut byte: usize) -> usize {
-    while byte > 0 && !text.is_char_boundary(byte) {
-        byte -= 1;
-    }
-    byte
 }
 
 /// Stable diagnostic family used by CLI exit classification and reports.

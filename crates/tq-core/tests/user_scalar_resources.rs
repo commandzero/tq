@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM resource coverage for scalar helpers that materialize values.
 
 use tq_core::{

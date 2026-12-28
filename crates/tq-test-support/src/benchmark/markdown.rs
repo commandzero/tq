@@ -83,8 +83,8 @@ pub fn render_markdown_campaigns(
     for report in reports {
         validate_native_publication(report)?;
     }
-    if reports.len() == 1 {
-        return render_markdown_pages_single(markdown_dir, &reports[0]);
+    if let [report] = reports {
+        return render_markdown_pages_single(markdown_dir, report);
     }
 
     let mut workload_ids = BTreeSet::new();
@@ -92,7 +92,7 @@ pub fn render_markdown_campaigns(
         workload_ids.extend(report.cases.iter().map(|row| row.case_id.as_str()));
     }
 
-    let mut pending = Vec::with_capacity(workload_ids.len() + 1);
+    let mut pending = Vec::with_capacity(workload_ids.len());
     for case_id in workload_ids {
         let filename = workload_filename(case_id)?;
         let path = markdown_dir.join(filename);
@@ -139,7 +139,7 @@ fn render_markdown_pages_single(
         workloads.entry(row.case_id.clone()).or_default().push(row);
     }
 
-    let mut pending = Vec::with_capacity(workloads.len() + 1);
+    let mut pending = Vec::with_capacity(workloads.len());
     for (case_id, rows) in workloads {
         let filename = workload_filename(&case_id)?;
         let path = markdown_dir.join(filename);
@@ -255,14 +255,13 @@ pub fn replace_results_region(
 ) -> Result<String, MarkdownRenderError> {
     let start_positions = all_positions(source, RESULTS_START_MARKER);
     let end_positions = all_positions(source, RESULTS_END_MARKER);
-    if start_positions.len() != 1 || end_positions.len() != 1 {
+    let ([start], [end]) = (start_positions.as_slice(), end_positions.as_slice()) else {
         return Err(MarkdownRenderError::InvalidMarkers {
             path: path.to_owned(),
             reason: "expected exactly one start marker and one end marker",
         });
-    }
-    let start = start_positions[0];
-    let end = end_positions[0];
+    };
+    let (start, end) = (*start, *end);
     let results_heading = standalone_results_heading(source);
     if results_heading.is_none_or(|heading| heading >= start) {
         return Err(MarkdownRenderError::InvalidMarkers {
@@ -270,22 +269,23 @@ pub fn replace_results_region(
             reason: "results markers must follow a ## Results heading",
         });
     }
-    if end <= start + RESULTS_START_MARKER.len() {
+    if end
+        .checked_sub(start)
+        .is_none_or(|gap| gap <= RESULTS_START_MARKER.len())
+    {
         return Err(MarkdownRenderError::InvalidMarkers {
             path: path.to_owned(),
             reason: "end marker must follow the start marker",
         });
     }
 
-    let marker_end = end + RESULTS_END_MARKER.len();
-    let mut output = String::with_capacity(source.len() + generated.len());
-    output.push_str(&source[..start]);
+    let mut output = String::with_capacity(source.len());
+    output.push_str(source.split_at(start).0);
     output.push_str(RESULTS_START_MARKER);
     output.push('\n');
     output.push_str(generated);
     output.push('\n');
-    output.push_str(&source[end..marker_end]);
-    output.push_str(&source[marker_end..]);
+    output.push_str(source.split_at(end).1);
     Ok(output)
 }
 
@@ -302,7 +302,13 @@ fn standalone_results_heading(source: &str) -> Option<usize> {
         if line.trim_end_matches(['\r', '\n']) == "## Results" {
             return Some(offset);
         }
-        offset += line.len();
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Each line belongs to a disjoint part of source, bounding the cumulative offset by source.len()."
+        )]
+        {
+            offset += line.len();
+        }
     }
     None
 }
@@ -621,6 +627,10 @@ fn environment_summary(report: &BenchmarkCampaignReport) -> String {
     let memory = environment.memory_bytes.map_or_else(
         || "RAM not recorded".to_owned(),
         |bytes| {
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "Ten times a u64 byte count plus the rounding constant fits in u128."
+            )]
             let tenths = (u128::from(bytes) * 10 + 536_870_912) / 1_073_741_824;
             format!("{}.{:01} GiB RAM", tenths / 10, tenths % 10)
         },
@@ -639,11 +649,11 @@ fn environment_summary(report: &BenchmarkCampaignReport) -> String {
 
 fn last_updated(campaign_id: &str) -> String {
     if campaign_id.parse::<jiff::Timestamp>().is_ok()
-        && campaign_id.len() >= 10
-        && campaign_id.as_bytes()[4] == b'-'
-        && campaign_id.as_bytes()[7] == b'-'
+        && let Some(date) = campaign_id.get(..10)
+        && date.as_bytes().get(4) == Some(&b'-')
+        && date.as_bytes().get(7) == Some(&b'-')
     {
-        escape_cell(&campaign_id[..10])
+        escape_cell(date)
     } else {
         "unavailable (campaign ID is not a timestamp)".to_owned()
     }
@@ -706,6 +716,7 @@ fn first_output_dispersion(row: &BenchmarkRow) -> String {
 
 #[allow(
     clippy::cast_precision_loss,
+    clippy::as_conversions,
     reason = "memory is rendered as a human-readable MiB value"
 )]
 fn memory(row: &BenchmarkRow) -> String {
@@ -1068,6 +1079,7 @@ fn concise_rss_scope(scope: &str) -> String {
 
 #[allow(
     clippy::cast_precision_loss,
+    clippy::as_conversions,
     reason = "display precision is intentionally limited to one decimal MiB"
 )]
 fn format_mib_bytes(bytes: u64) -> String {
@@ -1076,6 +1088,7 @@ fn format_mib_bytes(bytes: u64) -> String {
 
 #[allow(
     clippy::cast_precision_loss,
+    clippy::as_conversions,
     reason = "display precision is intentionally limited to one decimal millisecond"
 )]
 fn format_millis_u64(micros: u64) -> String {

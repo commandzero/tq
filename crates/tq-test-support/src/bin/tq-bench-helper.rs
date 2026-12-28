@@ -14,22 +14,15 @@ fn main() -> ExitCode {
         }
         "output" => {
             let bytes = usize::try_from(number(arguments.next())).unwrap_or(usize::MAX);
-            let chunk = vec![b'x'; bytes.min(64 * 1024)];
-            let mut remaining = bytes;
-            let mut stdout = std::io::stdout().lock();
-            while remaining > 0 {
-                let length = remaining.min(chunk.len());
-                if stdout.write_all(&chunk[..length]).is_err() {
-                    return ExitCode::FAILURE;
-                }
-                remaining -= length;
+            if write_bytes(std::io::stdout().lock(), bytes).is_err() {
+                return ExitCode::FAILURE;
             }
         }
         "streams" => {
             let stdout_bytes = usize::try_from(number(arguments.next())).unwrap_or(usize::MAX);
             let stderr_bytes = usize::try_from(number(arguments.next())).unwrap_or(usize::MAX);
-            write_bytes(std::io::stdout(), stdout_bytes);
-            write_bytes(std::io::stderr(), stderr_bytes);
+            let _ = write_bytes(std::io::stdout(), stdout_bytes);
+            let _ = write_bytes(std::io::stderr(), stderr_bytes);
         }
         "first" => {
             println!("first");
@@ -51,16 +44,17 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn write_bytes(mut output: impl std::io::Write, bytes: usize) {
+fn write_bytes(mut output: impl std::io::Write, bytes: usize) -> std::io::Result<()> {
     let chunk = vec![b'x'; bytes.min(64 * 1024)];
     let mut remaining = bytes;
     while remaining > 0 {
         let length = remaining.min(chunk.len());
-        if output.write_all(&chunk[..length]).is_err() {
-            return;
-        }
-        remaining -= length;
+        output.write_all(chunk.get(..length).ok_or(std::io::ErrorKind::InvalidData)?)?;
+        remaining = remaining
+            .checked_sub(length)
+            .ok_or(std::io::ErrorKind::InvalidData)?;
     }
+    Ok(())
 }
 
 fn number(value: Option<String>) -> u64 {

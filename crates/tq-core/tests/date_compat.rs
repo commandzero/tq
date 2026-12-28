@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM date built-in overload witnesses.
 
 use tq_core::{ResolveOptions, Value, Vm, VmLimits, analyze, parse, resolve};

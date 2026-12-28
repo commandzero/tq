@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! CLI path generators preserve filters, cardinality, and earlier output.
 
 use std::io::Cursor;
@@ -26,7 +28,7 @@ fn paths_filter_is_applied_in_the_cli_execution_path() {
     let (status, stdout, stderr) = execute("paths(. == 2)", "[1,2]\n");
     assert_eq!(status.unwrap(), ExitStatus::Success);
     assert_eq!(stdout, b"[1]\n");
-    assert_eq!(stderr, [] as [u8; 0]);
+    assert_eq!(stderr, <[u8; 0]>::default());
 }
 
 #[test]

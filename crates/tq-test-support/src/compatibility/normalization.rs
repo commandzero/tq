@@ -166,7 +166,8 @@ pub fn normalize_toon_sequence(
                 .stdout
                 .iter()
                 .rposition(|byte| *byte == b'\n')
-                .map_or(&[][..], |index| &outcome.stdout[..=index])
+                .and_then(|index| outcome.stdout.get(..=index))
+                .unwrap_or_default()
         } else {
             outcome.stdout.as_slice()
         };
@@ -247,22 +248,27 @@ pub fn toon_values_match(stdout: &[u8], expected: &[Value]) -> bool {
     }
     let mut start = 0;
     for expected_value in expected {
-        let end = stdout[start..]
+        let end = stdout
+            .split_at(start)
+            .1
             .iter()
             .enumerate()
             .filter(|(_, byte)| **byte == b'\n')
-            .map(|(offset, _)| start + offset + 1)
+            .filter_map(|(offset, _)| start.checked_add(offset)?.checked_add(1))
             .find(|end| {
                 tq_formats::decode_toon(
-                    &stdout[start..*end],
+                    stdout.split_at(*end).0.split_at(start).1,
                     "<tq-result>",
                     tq_toon::DecoderConfig::default(),
                 )
                 .is_ok_and(|documents| {
-                    documents.len() == 1
-                        && documents[0].value.to_json().is_ok_and(|actual| {
-                            toon_value_equal(expected_value, &actual, false, true)
-                        })
+                    let [document] = documents.as_slice() else {
+                        return false;
+                    };
+                    document
+                        .value
+                        .to_json()
+                        .is_ok_and(|actual| toon_value_equal(expected_value, &actual, false, true))
                 })
             });
         let Some(end) = end else {
@@ -332,11 +338,11 @@ fn toon_value_equal(
 /// empty-object result.
 #[must_use]
 pub(crate) fn toon_unframed_value_match(stdout: &[u8], expected: &[Value]) -> bool {
-    if expected.len() != 1 {
+    let [expected] = expected else {
         return false;
-    }
+    };
     if stdout.is_empty() {
-        return expected[0] == serde_json::json!({});
+        return *expected == serde_json::json!({});
     }
     tq_formats::decode_toon(
         stdout,
@@ -344,13 +350,15 @@ pub(crate) fn toon_unframed_value_match(stdout: &[u8], expected: &[Value]) -> bo
         tq_toon::DecoderConfig::default(),
     )
     .is_ok_and(|documents| {
-        documents.len() == 1
-            && documents[0]
-                .value
-                .to_json()
-                .ok()
-                .map(canonicalize_numbers)
-                .is_some_and(|actual| toon_value_equal(&expected[0], &actual, false, true))
+        let [document] = documents.as_slice() else {
+            return false;
+        };
+        document
+            .value
+            .to_json()
+            .ok()
+            .map(canonicalize_numbers)
+            .is_some_and(|actual| toon_value_equal(expected, &actual, false, true))
     })
 }
 
@@ -663,7 +671,7 @@ mod tests {
         };
 
         let normalized = normalize_toon_sequence(&outcome).unwrap();
-        assert_eq!(normalized.results, [] as [serde_json::Value; 0]);
+        assert_eq!(normalized.results, <[serde_json::Value; 0]>::default());
     }
 
     #[test]
@@ -696,7 +704,7 @@ mod tests {
         };
 
         let normalized = normalize_toon_document(&outcome).unwrap();
-        assert_eq!(normalized.results, [] as [serde_json::Value; 0]);
+        assert_eq!(normalized.results, <[serde_json::Value; 0]>::default());
     }
 
     #[test]
@@ -712,7 +720,7 @@ mod tests {
         };
 
         let normalized = normalize_toon_document(&outcome).unwrap();
-        assert_eq!(normalized.results, [] as [serde_json::Value; 0]);
+        assert_eq!(normalized.results, <[serde_json::Value; 0]>::default());
         assert!(normalized.error_class.is_some());
     }
 }

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Byte-equivalence contracts between structural transcode and document output.
 
 use std::{

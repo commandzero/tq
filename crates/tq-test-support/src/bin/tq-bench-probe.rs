@@ -179,8 +179,8 @@ fn measured_worker_parent(parent_bytes: usize, input_bytes: usize) -> Result<Exi
     // Keep touched coordinator pages alive across the actual public measurement
     // call. Allocation before worker startup is the Linux regression trigger.
     let mut parent = vec![0_u8; parent_bytes];
-    for page in parent.chunks_mut(4096) {
-        page[0] = 1;
+    for byte in parent.iter_mut().step_by(4096) {
+        *byte = 1;
     }
     let invocation = BenchmarkInvocation {
         cancellation: None,
@@ -311,9 +311,11 @@ fn flood_output(bytes: usize) -> Result<ExitCode, String> {
     while remaining > 0 {
         let length = remaining.min(chunk.len());
         stdout
-            .write_all(&chunk[..length])
+            .write_all(chunk.get(..length).ok_or("invalid output length")?)
             .map_err(|error| format!("write flood output: {error}"))?;
-        remaining -= length;
+        remaining = remaining
+            .checked_sub(length)
+            .ok_or("invalid remaining length")?;
     }
     stdout
         .flush()

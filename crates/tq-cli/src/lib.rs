@@ -1,5 +1,14 @@
 //! Command parsing and execution boundary for `tq`.
 
+#[allow(
+    clippy::as_conversions,
+    reason = "The compile-time width check guarantees lossless widening of memory charges and offsets."
+)]
+const fn byte_count(value: usize) -> u64 {
+    const { assert!(usize::BITS <= u64::BITS) }
+    value as u64
+}
+
 mod args;
 mod memory_budget;
 mod runner;

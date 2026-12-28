@@ -594,6 +594,10 @@ impl BenchmarkCampaignReport {
             ("native-format", ComparisonFamily::NativeFormat),
             ("parser-specific", ComparisonFamily::ParserSpecific),
         ] {
+            #[allow(
+                clippy::expect_used,
+                reason = "The formatters only write primitive fields into a String, whose fmt::Write implementation cannot fail."
+            )]
             writeln!(output, "\n{title}:").expect("write benchmark report");
             for row in self
                 .cases
@@ -621,6 +625,10 @@ impl BenchmarkCampaignReport {
                                 objective.peak_rss
                             )
                         });
+                #[allow(
+                    clippy::expect_used,
+                    reason = "The formatters only write primitive fields into a String, whose fmt::Write implementation cannot fail."
+                )]
                 writeln!(
                     output,
                     "- {} {} {}: {:?}, {}{}",
@@ -630,9 +638,17 @@ impl BenchmarkCampaignReport {
             }
         }
         for disclosure in &self.regression_gate.disclosures {
+            #[allow(
+                clippy::expect_used,
+                reason = "The formatters only write primitive fields into a String, whose fmt::Write implementation cannot fail."
+            )]
             writeln!(output, "disclosure: {disclosure}").expect("write regression disclosure");
         }
         for reason in &self.regression_gate.unavailable {
+            #[allow(
+                clippy::expect_used,
+                reason = "The formatters only write primitive fields into a String, whose fmt::Write implementation cannot fail."
+            )]
             writeln!(output, "not comparable: {reason}").expect("write unavailable comparison");
         }
         output
@@ -643,6 +659,7 @@ impl BenchmarkCampaignReport {
 #[must_use]
 #[allow(
     clippy::cast_precision_loss,
+    clippy::as_conversions,
     reason = "reported statistical rates intentionally use floating-point summaries"
 )]
 pub fn summarize_samples(
@@ -650,12 +667,10 @@ pub fn summarize_samples(
     input_bytes: u64,
     logical_records: u64,
 ) -> Option<RowSummary> {
-    if samples.is_empty() {
-        return None;
-    }
+    let first = samples.first()?;
     if samples.iter().any(|sample| {
-        sample.rss_provenance != samples[0].rss_provenance
-            || sample.measurement_protocol != samples[0].measurement_protocol
+        sample.rss_provenance != first.rss_provenance
+            || sample.measurement_protocol != first.measurement_protocol
     }) {
         return None;
     }
@@ -894,6 +909,7 @@ fn sample_measurement_contracts(
 )]
 #[allow(
     clippy::cast_precision_loss,
+    clippy::as_conversions,
     reason = "peak-memory reference ratios intentionally use floating-point reporting"
 )]
 pub fn populate_reference_ratios(rows: &mut [BenchmarkRow], reference_adapters: &[&str]) {
@@ -1057,6 +1073,7 @@ fn soft_status(ratio: Option<f64>, target: f64) -> SoftObjectiveStatus {
 )]
 #[allow(
     clippy::cast_precision_loss,
+    clippy::as_conversions,
     reason = "percentage thresholds intentionally compare floating-point ratios"
 )]
 pub fn evaluate_regression(
@@ -1154,7 +1171,13 @@ pub fn evaluate_regression(
             ));
             continue;
         }
-        evaluated_rows += 1;
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "At most one evaluated row is counted per input row."
+        )]
+        {
+            evaluated_rows += 1;
+        }
         let wall_change = percent_change(
             baseline_summary.wall_time_micros.median,
             candidate_summary.wall_time_micros.median,
@@ -1299,7 +1322,7 @@ fn normalize_corpus_arguments<'a>(
         .iter()
         .enumerate()
         .map(|(index, argument)| {
-            if index + 1 == command.len()
+            if index.checked_add(1) == Some(command.len())
                 && artifact_path.is_some_and(|path| {
                     !path.is_empty()
                         && Path::new(path).components().all(|component| {
@@ -1401,7 +1424,7 @@ fn validate_instrumented_samples(row: &BenchmarkRow) -> Option<String> {
         return Some("mixes instrumented and timing samples".to_owned());
     }
 
-    let first = &row.instrumented_samples[0];
+    let first = row.instrumented_samples.first()?;
     let Some(source) = first.rss_provenance else {
         return Some("has instrumented samples without RSS provenance".to_owned());
     };
@@ -1476,9 +1499,10 @@ fn format_disclosure(
 }
 
 fn row_rss_source(row: &BenchmarkRow) -> Option<RssProvenance> {
-    let source = row.samples.first()?.rss_provenance?;
+    let first = row.samples.first()?;
+    let source = first.rss_provenance?;
     if is_native_rss_provenance(source)
-        && row.samples[0]
+        && first
             .measurement_protocol
             .as_ref()
             .is_none_or(|protocol| !protocol.is_valid())
@@ -1489,7 +1513,7 @@ fn row_rss_source(row: &BenchmarkRow) -> Option<RssProvenance> {
         .iter()
         .all(|sample| {
             sample.rss_provenance == Some(source)
-                && sample.measurement_protocol == row.samples[0].measurement_protocol
+                && sample.measurement_protocol == first.measurement_protocol
                 && sample.peak_rss_bytes.is_some_and(|bytes| bytes > 0)
                 && (!is_native_rss_provenance(source)
                     || (sample.user_cpu_micros.is_some() && sample.system_cpu_micros.is_some()))
@@ -1516,19 +1540,20 @@ fn metric(values: impl Iterator<Item = f64>) -> Option<MetricSummary> {
         .checked_div(100)
         .unwrap_or(1)
         .saturating_sub(1)
-        .min(values.len() - 1);
+        .min(values.len().checked_sub(1)?);
     Some(MetricSummary {
         samples: values.len(),
         median: median_value,
         median_absolute_deviation: median(&deviations),
-        p95: values[rank],
-        minimum: values[0],
-        maximum: values[values.len() - 1],
+        p95: *values.get(rank)?,
+        minimum: *values.first()?,
+        maximum: *values.last()?,
     })
 }
 
 #[allow(
     clippy::cast_precision_loss,
+    clippy::as_conversions,
     reason = "CPU duration summaries intentionally use floating-point medians"
 )]
 fn optional_median(values: impl Iterator<Item = u128>) -> Option<f64> {
@@ -1537,6 +1562,11 @@ fn optional_median(values: impl Iterator<Item = u128>) -> Option<f64> {
     (!values.is_empty()).then(|| median(&values))
 }
 
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "Callers pass nonempty sorted samples. For even lengths the midpoint is at least one and both central indices exist."
+)]
 fn median(sorted: &[f64]) -> f64 {
     let middle = sorted.len() / 2;
     if sorted.len().is_multiple_of(2) {

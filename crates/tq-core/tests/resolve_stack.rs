@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![allow(missing_docs)]
 
 use std::{
@@ -110,7 +111,9 @@ fn long_array_resolves_on_two_megabyte_thread_stack() {
         .stderr(Stdio::inherit())
         .spawn()
         .expect("bounded resolver child starts");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(5))
+        .expect("test timeout fits the monotonic clock");
     loop {
         if let Some(status) = child.try_wait().expect("resolver child status") {
             assert!(status.success(), "resolver child failed: {status}");

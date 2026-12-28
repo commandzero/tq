@@ -391,6 +391,11 @@ impl<F: Formatter> Formatter for ColoringFormatter<'_, F> {
     }
 }
 
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "An ASCII byte or six-byte Unicode escape is written only after flushing for room in the fixed chunk. Hex indices are four-bit nibbles."
+)]
 fn write_ascii_fragment<W: Write + ?Sized>(
     writer: &mut W,
     palette: Option<&ColorPalette>,
@@ -406,7 +411,7 @@ fn write_ascii_fragment<W: Write + ?Sized>(
                 write_span_bounded(writer, palette, role, &chunk)?;
                 length = 0;
             }
-            chunk[length] = character as u8;
+            chunk[length] = u8::try_from(character).map_err(io::Error::other)?;
             length += 1;
             continue;
         }

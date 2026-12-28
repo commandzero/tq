@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Quick campaign regressions run apart from the broader script-fixture process load.
 
 #![cfg(unix)]

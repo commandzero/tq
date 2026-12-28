@@ -587,11 +587,8 @@ fn bound_message(message: String) -> String {
     if message.len() <= MAX_DIAGNOSTIC_BYTES {
         return message;
     }
-    let mut end = MAX_DIAGNOSTIC_BYTES - '…'.len_utf8();
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &message[..end])
+    let end = message.floor_char_boundary(const { MAX_DIAGNOSTIC_BYTES - '…'.len_utf8() });
+    format!("{}…", message.split_at(end).0)
 }
 
 fn process_diagnostic(observation: &CorrectnessObservation, measured: &MeasuredOutcome) -> String {
@@ -746,6 +743,10 @@ fn process_status(status: MeasuredStatus) -> ProcessStatus {
         MeasuredStatus::Exited => ProcessStatus::Exited,
         MeasuredStatus::Timeout => ProcessStatus::TimedOut,
         MeasuredStatus::Signaled | MeasuredStatus::RssLimit => ProcessStatus::Signaled,
+        #[allow(
+            clippy::unreachable,
+            reason = "The output-limit status returned before digest normalization."
+        )]
         MeasuredStatus::OutputLimit => unreachable!("output-limit returns before normalization"),
     }
 }
@@ -790,7 +791,13 @@ fn digest_colored_json_sequence(
     for value in serde_json::Deserializer::from_slice(&bytes).into_iter::<serde_json::Value>() {
         check_cancelled(cancellation)?;
         let value = value.map_err(|error| normalization_error(tool, error.to_string()))?;
-        values += 1;
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Each deserialized value consumes at least one byte from this allocated capture."
+        )]
+        {
+            values += 1;
+        }
         push_digest(&mut digest, &value, tool)?;
     }
     if values == 0 {
@@ -802,6 +809,11 @@ fn digest_colored_json_sequence(
     Ok(digest.finish())
 }
 
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "The cursor stays within the allocated byte slice. A matched escape introducer consumes two bytes and a matched terminator consumes one."
+)]
 fn strip_sgr(bytes: &[u8], tool: ToolKind) -> Result<Vec<u8>, NormalizationError> {
     let mut stripped = Vec::with_capacity(bytes.len());
     let mut saw_sgr = false;
@@ -947,10 +959,10 @@ fn tq_output_mode(args: &[String]) -> TqOutputMode {
                 output = value.split_once('=').map(|(_, value)| value);
             }
             value if value.starts_with("-o=") => {
-                output = Some(&value[3..]);
+                output = value.strip_prefix("-o=");
             }
             value if value.starts_with("-o") && value.len() > 2 => {
-                output = Some(&value[2..]);
+                output = value.strip_prefix("-o");
             }
             _ => {}
         }
@@ -1151,6 +1163,10 @@ fn digest_toon_values(
         return Ok(actual);
     }
 
+    #[allow(
+        clippy::expect_used,
+        reason = "The missing witness case returned before opening the reader."
+    )]
     let expected_witness = expected.witness.as_ref().expect("checked above");
     let mut expected_reader = expected_witness.reader()?;
     let file = File::open(path).map_err(|error| NormalizationError::Toon(error.to_string()))?;
@@ -1188,6 +1204,10 @@ fn digest_toon_values(
                 let unread = i64::try_from(record.len().saturating_sub(consumed_len))
                     .map_err(|error| NormalizationError::Toon(error.to_string()))?;
                 if unread > 0 {
+                    #[allow(
+                        clippy::arithmetic_side_effects,
+                        reason = "unread is a nonnegative buffer length converted to i64, so negation cannot reach overflow."
+                    )]
                     reader
                         .seek_relative(-unread)
                         .map_err(|error| NormalizationError::Toon(error.to_string()))?;
@@ -1275,8 +1295,8 @@ fn matching_toon_prefix(
     scanned_len: &mut usize,
     decode_attempts: &mut usize,
 ) -> Result<Option<(serde_json::Value, usize)>, NormalizationError> {
-    for index in *scanned_len..record.len() {
-        if record[index] != b'\n' {
+    for (index, &byte) in record.iter().enumerate().skip(*scanned_len) {
+        if byte != b'\n' {
             continue;
         }
         *decode_attempts = (*decode_attempts).saturating_add(1);
@@ -1285,13 +1305,16 @@ fn matching_toon_prefix(
                 "default TOON boundary fallback exceeded decode-attempt bound".to_owned(),
             ));
         }
-        let Ok(value) = decode_toon_record(&record[..=index], NormalizationError::Toon) else {
+        let end = index
+            .checked_add(1)
+            .ok_or_else(|| NormalizationError::Toon("record offset overflow".to_owned()))?;
+        let Ok(value) = decode_toon_record(record.split_at(end).0, NormalizationError::Toon) else {
             continue;
         };
         if value_digest(&value).map_err(|error| NormalizationError::Toon(error.to_string()))?
             == expected
         {
-            return Ok(Some((value, index + 1)));
+            return Ok(Some((value, end)));
         }
     }
     *scanned_len = record.len();

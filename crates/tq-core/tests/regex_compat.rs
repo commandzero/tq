@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public regex built-in behavior at the parser, resolver, and VM seam.
 
 use std::sync::{
@@ -478,8 +480,11 @@ fn regex_longest_match_absent_literal_accepts_large_input() {
         let input = serde_json::to_string(&"b".repeat(size)).unwrap();
         assert_eq!(evaluate(r#"test("a")"#, &input), [Value::Bool(false)]);
         assert_eq!(evaluate(r#"test("a"; "l")"#, &input), [Value::Bool(false)]);
-        assert_eq!(evaluate(r#"match("a")"#, &input), [] as [Value; 0]);
-        assert_eq!(evaluate(r#"match("a"; "l")"#, &input), [] as [Value; 0]);
+        assert_eq!(evaluate(r#"match("a")"#, &input), <[Value; 0]>::default());
+        assert_eq!(
+            evaluate(r#"match("a"; "l")"#, &input),
+            <[Value; 0]>::default()
+        );
     }
 }
 

@@ -66,7 +66,9 @@ struct Options {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let options = options()?;
+    let Some(options) = options()? else {
+        return Ok(());
+    };
     let questions = load_questions(&options.questions)?;
     let answers = load_answers(&options.answers)?;
     let benchmarks = load_benchmarks(&options.benchmarks)?;
@@ -81,14 +83,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut patch_text = String::from("*** Begin Patch\n");
-    for (rank, (question, benchmark)) in questions.iter().zip(benchmarks).enumerate() {
+    for (rank, (question, benchmark)) in (1..=EXPECTED_COUNT).zip(questions.iter().zip(benchmarks))
+    {
         let (answer, selection) = choose_answer(question, &answers)?;
-        let filename = format!("{:02}-{}.toon", rank + 1, slug(&question.title));
+        let filename = format!("{:02}-{}.toon", rank, slug(&question.title));
         let scenario_path = options.output.join(filename);
         let mut scenario = json!({
             "schema_version": 1,
-            "id": format!("stack-overflow.{:02}", rank + 1),
-            "rank": rank + 1,
+            "id": format!("stack-overflow.{:02}", rank),
+            "rank": rank,
             "source": {
                 "tag": "jq",
                 "sort": "votes",
@@ -115,7 +118,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             },
         });
         if let Some(yq) = benchmark.yq {
-            scenario["benchmark"]["yq"] = yq;
+            scenario
+                .get_mut("benchmark")
+                .and_then(Value::as_object_mut)
+                .ok_or("expected benchmark object")?
+                .insert("yq".into(), yq);
         }
         let content = tq_test_support::fixture_data::to_toon(&scenario)?;
         patch_text.push_str(&patch_for(&scenario_path, &content));
@@ -134,7 +141,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn options() -> Result<Options, Box<dyn std::error::Error>> {
+fn options() -> Result<Option<Options>, Box<dyn std::error::Error>> {
     let mut questions = None;
     let mut answers = None;
     let mut benchmarks = PathBuf::from("tests/stack-overflow-benchmarks.toon");
@@ -168,18 +175,18 @@ fn options() -> Result<Options, Box<dyn std::error::Error>> {
                 println!(
                     "Usage: tq-stack-overflow-scenarios --questions PATH --answers DIR --patch PATH [--benchmarks PATH] [--output DIR]"
                 );
-                std::process::exit(0);
+                return Ok(None);
             }
             value => return Err(format!("unknown argument: {value}").into()),
         }
     }
-    Ok(Options {
+    Ok(Some(Options {
         questions: questions.ok_or("--questions is required")?,
         answers: answers.ok_or("--answers is required")?,
         benchmarks,
         output,
         patch: patch.ok_or("--patch is required")?,
-    })
+    }))
 }
 
 fn load_questions(path: &Path) -> Result<Vec<Question>, Box<dyn std::error::Error>> {

@@ -21,9 +21,10 @@ use super::value_ops::{
     type_error, type_name, unary,
 };
 use super::{
-    Environment, INPUT_FILENAME, INPUT_LINE_NUMBER, Outcomes, ambient_environment,
-    ambient_platform, ambient_value, catch_value, input_context_value, invalid, is_catchable_error,
-    limit_count, path, path_builtin, raised, resource, runtime, scalar, sql, variable_value,
+    Environment, INPUT_FILENAME, INPUT_LINE_NUMBER, Outcomes, advance_combination,
+    ambient_environment, ambient_platform, ambient_value, catch_value, child_depth,
+    input_context_value, invalid, is_catchable_error, limit_count, line_number_value, path,
+    path_builtin, raised, resource, runtime, scalar, sql, variable_value,
 };
 use crate::ast::{AssignmentOperator, BinaryOperator};
 use crate::bytecode::{BindingPatternOperand, InterpolationOperand, KeyOperand, Operation};
@@ -205,8 +206,9 @@ impl Evaluator<'_> {
         if observations.steps >= self.limits.steps {
             return Err(resource("vm-steps"));
         }
-        observations.steps += 1;
-        observations.call_stack_high_water = observations.call_stack_high_water.max(depth + 1);
+        observations.record_step();
+        observations.call_stack_high_water =
+            observations.call_stack_high_water.max(child_depth(depth));
         self.observations.set(observations);
         Ok(())
     }
@@ -223,7 +225,7 @@ impl Evaluator<'_> {
         depth: usize,
         emit: &mut dyn FnMut(Result<Value, VmError>) -> bool,
     ) -> bool {
-        let Some(instruction) = self.bytecode.instructions().get(node as usize) else {
+        let Some(instruction) = self.bytecode.instructions().get(crate::operand_index(node)) else {
             return emit(Err(invalid("tree instruction missing after validation")));
         };
         let operation = instruction.operation.clone();
@@ -240,21 +242,29 @@ impl Evaluator<'_> {
                     Ok(key) => Arc::clone(key),
                     Err(error) => return emit(Err(error)),
                 };
-                self.emit_node(base, input, environment, depth + 1, &mut |result| {
-                    emit(result.and_then(|value| access_field(&value, &key)))
-                })
+                self.emit_node(
+                    base,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |result| emit(result.and_then(|value| access_field(&value, &key))),
+                )
             }
             Operation::AccessIndex { base, index } => {
                 if let Err(error) = self.enter(depth) {
                     return emit(Err(error));
                 }
-                self.emit_node(base, input, environment, depth + 1, &mut |base| {
+                self.emit_node(base, input, environment, child_depth(depth), &mut |base| {
                     let Ok(base) = base else {
                         return emit(base);
                     };
-                    self.emit_node(index, input, environment, depth + 1, &mut |index| {
-                        emit(index.and_then(|index| access_index(&base, &index)))
-                    })
+                    self.emit_node(
+                        index,
+                        input,
+                        environment,
+                        child_depth(depth),
+                        &mut |index| emit(index.and_then(|index| access_index(&base, &index))),
+                    )
                 })
             }
             Operation::Iterate(base) => {
@@ -265,7 +275,7 @@ impl Evaluator<'_> {
                     base,
                     input,
                     environment,
-                    depth + 1,
+                    child_depth(depth),
                     &mut |base| match base {
                         Ok(Value::Array(values)) => {
                             for value in values.iter().cloned() {
@@ -296,7 +306,7 @@ impl Evaluator<'_> {
                     child,
                     input,
                     environment,
-                    depth + 1,
+                    child_depth(depth),
                     &mut |result| match result {
                         Err(error) if is_catchable_error(&error) => true,
                         result => emit(result),
@@ -307,11 +317,11 @@ impl Evaluator<'_> {
                 if let Err(error) = self.enter(depth) {
                     return emit(Err(error));
                 }
-                self.emit_node(left, input, environment, depth + 1, &mut |left| {
+                self.emit_node(left, input, environment, child_depth(depth), &mut |left| {
                     let Ok(left) = left else {
                         return emit(left);
                     };
-                    self.emit_node(right, &left, environment, depth + 1, emit)
+                    self.emit_node(right, &left, environment, child_depth(depth), emit)
                 })
             }
             Operation::Comma { left, right } => {
@@ -319,20 +329,31 @@ impl Evaluator<'_> {
                     return emit(Err(error));
                 }
                 let mut failed = false;
-                let keep_going =
-                    self.emit_node(left, input, environment, depth + 1, &mut |result| {
+                let keep_going = self.emit_node(
+                    left,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |result| {
                         failed |= result.is_err();
                         emit(result)
-                    });
-                keep_going && !failed && self.emit_node(right, input, environment, depth + 1, emit)
+                    },
+                );
+                keep_going
+                    && !failed
+                    && self.emit_node(right, input, environment, child_depth(depth), emit)
             }
             Operation::Unary { operator, child } => {
                 if let Err(error) = self.enter(depth) {
                     return emit(Err(error));
                 }
-                self.emit_node(child, input, environment, depth + 1, &mut |result| {
-                    emit(result.and_then(|value| unary(operator, &value)))
-                })
+                self.emit_node(
+                    child,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |result| emit(result.and_then(|value| unary(operator, &value))),
+                )
             }
             Operation::Binary {
                 operator,
@@ -344,21 +365,30 @@ impl Evaluator<'_> {
                 }
                 if operator == BinaryOperator::Alternative {
                     let mut accepted = false;
-                    let keep_going =
-                        self.emit_node(left, input, environment, depth + 1, &mut |result| {
-                            match result {
-                                Ok(value) if value.is_truthy() => {
-                                    accepted = true;
-                                    emit(Ok(value))
-                                }
-                                Ok(_) | Err(_) => true,
+                    let keep_going = self.emit_node(
+                        left,
+                        input,
+                        environment,
+                        child_depth(depth),
+                        &mut |result| match result {
+                            Ok(value) if value.is_truthy() => {
+                                accepted = true;
+                                emit(Ok(value))
                             }
-                        });
+                            Ok(_) | Err(_) => true,
+                        },
+                    );
                     return keep_going
                         && (accepted
-                            || self.emit_node(right, input, environment, depth + 1, emit));
+                            || self.emit_node(
+                                right,
+                                input,
+                                environment,
+                                child_depth(depth),
+                                emit,
+                            ));
                 }
-                self.emit_node(left, input, environment, depth + 1, &mut |left| {
+                self.emit_node(left, input, environment, child_depth(depth), &mut |left| {
                     let Ok(left) = left else {
                         return emit(left);
                     };
@@ -373,7 +403,7 @@ impl Evaluator<'_> {
                             right,
                             input,
                             environment,
-                            depth + 1,
+                            child_depth(depth),
                             &mut |right| emit(right.map(|value| Value::Bool(value.is_truthy()))),
                         );
                     }
@@ -381,7 +411,7 @@ impl Evaluator<'_> {
                         right,
                         input,
                         environment,
-                        depth + 1,
+                        child_depth(depth),
                         &mut |right| match right {
                             Ok(right) => emit(binary_value(operator, &left, &right)),
                             Err(error) => emit(Err(error)),
@@ -402,7 +432,7 @@ impl Evaluator<'_> {
                     alternative,
                     input,
                     environment,
-                    depth + 1,
+                    child_depth(depth),
                     emit,
                 )
             }
@@ -414,24 +444,30 @@ impl Evaluator<'_> {
                 if let Err(error) = self.enter(depth) {
                     return emit(Err(error));
                 }
-                self.emit_node(value, input, environment, depth + 1, &mut |value| {
-                    let Ok(value) = value else {
-                        return emit(value);
-                    };
-                    let mut nested = environment.clone();
-                    let mut charge = |pattern_depth| self.enter(pattern_depth);
-                    if let Err(error) = bind_pattern(
-                        self.bytecode,
-                        &pattern,
-                        &value,
-                        &mut nested,
-                        depth.saturating_add(1),
-                        &mut charge,
-                    ) {
-                        return emit(Err(error));
-                    }
-                    self.emit_node(body, input, &nested, depth + 1, emit)
-                })
+                self.emit_node(
+                    value,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |value| {
+                        let Ok(value) = value else {
+                            return emit(value);
+                        };
+                        let mut nested = environment.clone();
+                        let mut charge = |pattern_depth| self.enter(pattern_depth);
+                        if let Err(error) = bind_pattern(
+                            self.bytecode,
+                            &pattern,
+                            &value,
+                            &mut nested,
+                            depth.saturating_add(1),
+                            &mut charge,
+                        ) {
+                            return emit(Err(error));
+                        }
+                        self.emit_node(body, input, &nested, child_depth(depth), emit)
+                    },
+                )
             }
             Operation::BindAlternatives {
                 value,
@@ -441,20 +477,26 @@ impl Evaluator<'_> {
                 if let Err(error) = self.enter(depth) {
                     return emit(Err(error));
                 }
-                self.emit_node(value, input, environment, depth + 1, &mut |value| {
-                    let Ok(value) = value else {
-                        return emit(value);
-                    };
-                    self.emit_bind_alternatives(
-                        &patterns,
-                        &value,
-                        input,
-                        body,
-                        environment,
-                        depth,
-                        emit,
-                    )
-                })
+                self.emit_node(
+                    value,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |value| {
+                        let Ok(value) = value else {
+                            return emit(value);
+                        };
+                        self.emit_bind_alternatives(
+                            &patterns,
+                            &value,
+                            input,
+                            body,
+                            environment,
+                            depth,
+                            emit,
+                        )
+                    },
+                )
             }
             Operation::Reduce {
                 generator,
@@ -499,7 +541,7 @@ impl Evaluator<'_> {
                     expression,
                     input,
                     environment,
-                    depth + 1,
+                    child_depth(depth),
                     &mut |result| match result {
                         Ok(value) => emit(Ok(value)),
                         Err(error) if is_catchable_error(&error) => catch.is_none_or(|catch| {
@@ -507,7 +549,7 @@ impl Evaluator<'_> {
                                 catch,
                                 &catch_value(&error),
                                 environment,
-                                depth + 1,
+                                child_depth(depth),
                                 emit,
                             )
                         }),
@@ -516,13 +558,19 @@ impl Evaluator<'_> {
                 )
             }
             Operation::Label { symbol, body } => {
-                self.emit_node(body, input, environment, depth + 1, &mut |result| {
-                    if matches!(result, Err(VmError::Break { label }) if label == symbol) {
-                        false
-                    } else {
-                        emit(result)
-                    }
-                });
+                self.emit_node(
+                    body,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |result| {
+                        if matches!(result, Err(VmError::Break { label }) if label == symbol) {
+                            false
+                        } else {
+                            emit(result)
+                        }
+                    },
+                );
                 true
             }
             Operation::Break(symbol) => emit(Err(VmError::Break { label: symbol })),
@@ -536,19 +584,25 @@ impl Evaluator<'_> {
                         if let Err(error) = self.enter(depth) {
                             return emit(Err(error));
                         }
-                        self.emit_sql_in(&arguments, input, environment, depth + 1, emit)
+                        self.emit_sql_in(&arguments, input, environment, child_depth(depth), emit)
                     }
                     "combinations" => {
                         if let Err(error) = self.enter(depth) {
                             return emit(Err(error));
                         }
-                        self.emit_combinations(&arguments, input, environment, depth + 1, emit)
+                        self.emit_combinations(
+                            &arguments,
+                            input,
+                            environment,
+                            child_depth(depth),
+                            emit,
+                        )
                     }
                     "JOIN" => {
                         if let Err(error) = self.enter(depth) {
                             return emit(Err(error));
                         }
-                        self.emit_sql_join(&arguments, input, environment, depth + 1, emit)
+                        self.emit_sql_join(&arguments, input, environment, child_depth(depth), emit)
                     }
                     "empty" => self
                         .enter(depth)
@@ -558,7 +612,7 @@ impl Evaluator<'_> {
                         &arguments,
                         input,
                         environment,
-                        depth + 1,
+                        child_depth(depth),
                         emit,
                     ),
                     "select" => {
@@ -568,19 +622,23 @@ impl Evaluator<'_> {
                         let Some(argument) = arguments.first() else {
                             return emit(Err(invalid("select argument missing")));
                         };
-                        self.emit_node(*argument, input, environment, depth + 1, &mut |selected| {
-                            match selected {
+                        self.emit_node(
+                            *argument,
+                            input,
+                            environment,
+                            child_depth(depth),
+                            &mut |selected| match selected {
                                 Ok(value) if value.is_truthy() => emit(Ok(input.clone())),
                                 Ok(_) => true,
                                 Err(error) => emit(Err(error)),
-                            }
-                        })
+                            },
+                        )
                     }
                     "range" => {
                         if let Err(error) = self.enter(depth) {
                             return emit(Err(error));
                         }
-                        self.emit_range(&arguments, input, environment, depth + 1, emit)
+                        self.emit_range(&arguments, input, environment, child_depth(depth), emit)
                     }
                     "error" => {
                         if let Err(error) = self.enter(depth) {
@@ -590,14 +648,20 @@ impl Evaluator<'_> {
                             return emit(Err(raised(input.clone())));
                         };
                         let mut completed = false;
-                        self.emit_node(*argument, input, environment, depth + 1, &mut |result| {
-                            if completed {
-                                return false;
-                            }
-                            completed = true;
-                            emit(result.map_or_else(Err, |value| Err(raised(value))));
-                            false
-                        })
+                        self.emit_node(
+                            *argument,
+                            input,
+                            environment,
+                            child_depth(depth),
+                            &mut |result| {
+                                if completed {
+                                    return false;
+                                }
+                                completed = true;
+                                emit(result.map_or_else(Err, |value| Err(raised(value))));
+                                false
+                            },
+                        )
                     }
                     "input" | "inputs" => {
                         if let Err(error) = self.enter(depth) {
@@ -629,14 +693,24 @@ impl Evaluator<'_> {
                             }
                         }
                     }
-                    "paths" => self.emit_paths(&arguments, input, environment, depth + 1, emit),
-                    "fromstream" => {
-                        self.emit_fromstream(&arguments, input, environment, depth + 1, emit)
+                    "paths" => {
+                        self.emit_paths(&arguments, input, environment, child_depth(depth), emit)
                     }
-                    "tostream" => self.emit_tostream(input, depth + 1, emit),
-                    "truncate_stream" => {
-                        self.emit_truncate_stream(&arguments, input, environment, depth + 1, emit)
-                    }
+                    "fromstream" => self.emit_fromstream(
+                        &arguments,
+                        input,
+                        environment,
+                        child_depth(depth),
+                        emit,
+                    ),
+                    "tostream" => self.emit_tostream(input, child_depth(depth), emit),
+                    "truncate_stream" => self.emit_truncate_stream(
+                        &arguments,
+                        input,
+                        environment,
+                        child_depth(depth),
+                        emit,
+                    ),
                     "limit" => {
                         if let Err(error) = self.enter(depth) {
                             return emit(Err(error));
@@ -648,7 +722,7 @@ impl Evaluator<'_> {
                             return emit(Err(invalid("limit expression missing")));
                         };
                         let mut keep_going = true;
-                        self.emit_node(*count_node, input, environment, depth + 1, &mut |count| {
+                        self.emit_node(*count_node, input, environment, child_depth(depth), &mut |count| {
                             let count = match count.and_then(|value| limit_count(&value)) {
                                 Ok(count) => count,
                                 Err(error) => {
@@ -662,12 +736,18 @@ impl Evaluator<'_> {
                                     *expression,
                                     input,
                                     environment,
-                                    depth + 1,
+                                    child_depth(depth),
                                     &mut |result| {
                                         let success = result.is_ok();
                                         keep_going = emit(result);
                                         if success {
-                                            emitted += 1;
+                                            #[allow(
+                                                clippy::arithmetic_side_effects,
+                                                reason = "Emission stops at the requested positive count."
+                                            )]
+                                            {
+                                                emitted += 1;
+                                            }
                                         }
                                         keep_going && emitted < count
                                     },
@@ -763,7 +843,7 @@ impl Evaluator<'_> {
                 *filter,
                 &value,
                 environment,
-                depth + 1,
+                child_depth(depth),
                 &mut |result| match result {
                     Ok(value) if value.is_truthy() => {
                         continue_paths = emit(Ok(path_value(&path)));
@@ -824,7 +904,7 @@ impl Evaluator<'_> {
                                 pending.push(Frame::Visit(
                                     child.clone(),
                                     child_path,
-                                    index + 1 == values.len(),
+                                    super::following_index(index) == values.len(),
                                 ));
                             }
                         }
@@ -838,7 +918,7 @@ impl Evaluator<'_> {
                                 pending.push(Frame::Visit(
                                     child.clone(),
                                     child_path,
-                                    index + 1 == values.len(),
+                                    super::following_index(index) == values.len(),
                                 ));
                             }
                         }
@@ -861,6 +941,10 @@ impl Evaluator<'_> {
         true
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "One work loop preserves interpolation expansion order, output accounting and early termination."
+    )]
     fn emit_interpolation(
         &self,
         segments: &Arc<[InterpolationOperand]>,
@@ -886,30 +970,35 @@ impl Evaluator<'_> {
             pieces,
         }];
         while let Some(work) = pending.pop() {
-            let (mut next, pieces) = match work {
+            let (next, pieces) = match work {
                 InterpolationWork::Expand { next, pieces } => (next, pieces),
                 InterpolationWork::Error(error) => return emit(Err(error)),
             };
 
             let mut expanded = false;
-            while next > 0 {
-                next -= 1;
-                let InterpolationOperand::Expression(node) = &segments[next] else {
+            for (next, segment) in segments.iter().enumerate().take(next).rev() {
+                let InterpolationOperand::Expression(node) = segment else {
                     continue;
                 };
                 let slot = next;
                 let available = self.limits.fork_stack.saturating_sub(pending.len());
                 let mut outcomes = Vec::new();
                 let mut overflow = false;
-                self.emit_node(*node, input, environment, depth + 1, &mut |result| {
-                    if outcomes.len() >= available {
-                        overflow = true;
-                        return false;
-                    }
-                    let failed = result.is_err();
-                    outcomes.push(result);
-                    !failed
-                });
+                self.emit_node(
+                    *node,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |result| {
+                        if outcomes.len() >= available {
+                            overflow = true;
+                            return false;
+                        }
+                        let failed = result.is_err();
+                        outcomes.push(result);
+                        !failed
+                    },
+                );
                 if overflow {
                     return emit(Err(resource("fork-stack")));
                 }
@@ -921,7 +1010,13 @@ impl Evaluator<'_> {
                                 .and_then(|remaining| format::text(&value, remaining));
                             match piece {
                                 Ok(piece) => {
-                                    nested[slot] = Some(piece);
+                                    #[allow(
+                                        clippy::indexing_slicing,
+                                        reason = "The slot is the segment index and pieces has exactly one entry per segment."
+                                    )]
+                                    {
+                                        nested[slot] = Some(piece);
+                                    }
                                     pending.push(InterpolationWork::Expand {
                                         next,
                                         pieces: nested,
@@ -966,6 +1061,7 @@ impl Evaluator<'_> {
 
     #[allow(
         clippy::too_many_arguments,
+        clippy::too_many_lines,
         reason = "fold bytecode carries four bodies plus the shared evaluator context"
     )]
     fn emit_fold(
@@ -988,7 +1084,7 @@ impl Evaluator<'_> {
             initial,
             input,
             environment,
-            depth + 1,
+            child_depth(depth),
             &mut |initial_result| {
                 let mut accumulator = match initial_result {
                     Ok(value) => value,
@@ -998,8 +1094,12 @@ impl Evaluator<'_> {
                     }
                 };
                 let mut fold_failed = false;
-                let keep_going =
-                    self.emit_node(generator, input, environment, depth + 1, &mut |generated| {
+                let keep_going = self.emit_node(
+                    generator,
+                    input,
+                    environment,
+                    child_depth(depth),
+                    &mut |generated| {
                         let item = match generated {
                             Ok(value) => value,
                             Err(error) => {
@@ -1008,7 +1108,7 @@ impl Evaluator<'_> {
                                 return false;
                             }
                         };
-                        if let Err(error) = self.enter(depth + 1) {
+                        if let Err(error) = self.enter(child_depth(depth)) {
                             fold_failed = true;
                             let _ = emit(Err(error));
                             return false;
@@ -1033,7 +1133,7 @@ impl Evaluator<'_> {
                             update,
                             &accumulator,
                             &nested,
-                            depth + 1,
+                            child_depth(depth),
                             &mut |updated| {
                                 let updated = match updated {
                                     Ok(value) => value,
@@ -1056,7 +1156,7 @@ impl Evaluator<'_> {
                                     extract,
                                     &updated,
                                     &nested,
-                                    depth + 1,
+                                    child_depth(depth),
                                     &mut |result| {
                                         extract_failed |= result.is_err();
                                         let accepted = emit(result);
@@ -1074,7 +1174,8 @@ impl Evaluator<'_> {
                             fold_failed = true;
                         }
                         update_kept_going && !update_failed
-                    });
+                    },
+                );
                 if !keep_going || fold_failed {
                     return false;
                 }
@@ -1202,6 +1303,10 @@ impl Evaluator<'_> {
         input: &Value,
         emit: &mut dyn FnMut(Result<Value, VmError>) -> bool,
     ) -> bool {
+        #[allow(
+            clippy::expect_used,
+            reason = "An i64 index is an exact decimal literal of at most twenty digits."
+        )]
         let index = Value::Number(
             Number::parse(&index.to_string()).expect("literal consumer index is valid"),
         );
@@ -1222,9 +1327,9 @@ impl Evaluator<'_> {
             _ => arguments.len() == 1,
         };
         if generator_argument && let Some(argument) = arguments.last().copied() {
-            return self.emit_node(argument, input, environment, depth + 1, emit);
+            return self.emit_node(argument, input, environment, child_depth(depth), emit);
         }
-        self.emit_current_values(input, depth + 1, emit)
+        self.emit_current_values(input, child_depth(depth), emit)
     }
 
     fn emit_first(
@@ -1443,19 +1548,15 @@ impl Evaluator<'_> {
             } else {
                 let mut body_failed = None;
                 let keep_going =
-                    self.emit_node(
-                        body,
-                        input,
-                        &nested,
-                        depth + 1,
-                        &mut |result| match result {
+                    self.emit_node(body, input, &nested, child_depth(depth), &mut |result| {
+                        match result {
                             Ok(value) => emit(Ok(value)),
                             Err(error) => {
                                 body_failed = Some(error);
                                 true
                             }
-                        },
-                    );
+                        }
+                    });
                 if let Some(error) = body_failed {
                     if !is_retryable_alternative_error(&error) {
                         return emit(Err(error));
@@ -1479,7 +1580,7 @@ impl Evaluator<'_> {
         if let Err(error) = self.enter(depth) {
             return one_error(error);
         }
-        let Some(instruction) = self.bytecode.instructions().get(node as usize) else {
+        let Some(instruction) = self.bytecode.instructions().get(crate::operand_index(node)) else {
             return one_error(invalid("tree instruction missing after validation"));
         };
         match &instruction.operation {
@@ -1487,7 +1588,7 @@ impl Evaluator<'_> {
             Operation::Literal(index) => self
                 .bytecode
                 .constants()
-                .get(*index as usize)
+                .get(crate::operand_index(*index))
                 .cloned()
                 .map_or_else(
                     || one_error(invalid("literal missing after validation")),
@@ -1525,16 +1626,16 @@ impl Evaluator<'_> {
                     Ok(key) => Arc::clone(key),
                     Err(error) => return one_error(error),
                 };
-                let bases = self.node(*base, input, environment, depth + 1);
+                let bases = self.node(*base, input, environment, child_depth(depth));
                 map_outcomes(bases, |value| access_field(value, &key))
             }
             Operation::AccessIndex { base, index } => {
-                let bases = self.node(*base, input, environment, depth + 1);
+                let bases = self.node(*base, input, environment, child_depth(depth));
                 let mut output = Vec::new();
                 for base in bases {
                     match base {
                         Ok(base) => {
-                            for index in self.node(*index, input, environment, depth + 1) {
+                            for index in self.node(*index, input, environment, child_depth(depth)) {
                                 output.push(index.and_then(|index| access_index(&base, &index)));
                             }
                         }
@@ -1544,15 +1645,15 @@ impl Evaluator<'_> {
                 output
             }
             Operation::Slice { base, start, end } => {
-                let bases = self.node(*base, input, environment, depth + 1);
+                let bases = self.node(*base, input, environment, child_depth(depth));
                 let mut output = Vec::new();
                 for base in bases {
                     let Ok(base) = base else {
                         output.push(base);
                         continue;
                     };
-                    let starts = self.bound(*start, input, environment, depth + 1);
-                    let ends = self.bound(*end, input, environment, depth + 1);
+                    let starts = self.bound(*start, input, environment, child_depth(depth));
+                    let ends = self.bound(*end, input, environment, child_depth(depth));
                     for start in &starts {
                         for end in &ends {
                             output.push(match (start, end) {
@@ -1565,7 +1666,7 @@ impl Evaluator<'_> {
                 output
             }
             Operation::Iterate(base) => {
-                let bases = self.node(*base, input, environment, depth + 1);
+                let bases = self.node(*base, input, environment, child_depth(depth));
                 let mut output = Vec::new();
                 for base in bases {
                     match base {
@@ -1580,17 +1681,22 @@ impl Evaluator<'_> {
                 output
             }
             Operation::Optional(child) => self
-                .node(*child, input, environment, depth + 1)
+                .node(*child, input, environment, child_depth(depth))
                 .into_iter()
                 .flatten()
                 .map(Ok)
                 .collect(),
             Operation::Pipe { left, right } => {
                 let mut output = Vec::new();
-                for value in self.node(*left, input, environment, depth + 1) {
+                for value in self.node(*left, input, environment, child_depth(depth)) {
                     match value {
                         Ok(value) => {
-                            output.extend(self.node(*right, &value, environment, depth + 1));
+                            output.extend(self.node(
+                                *right,
+                                &value,
+                                environment,
+                                child_depth(depth),
+                            ));
                         }
                         Err(error) => output.push(Err(error)),
                     }
@@ -1598,14 +1704,14 @@ impl Evaluator<'_> {
                 output
             }
             Operation::Comma { left, right } => {
-                let mut output = self.node(*left, input, environment, depth + 1);
+                let mut output = self.node(*left, input, environment, child_depth(depth));
                 if !ends_in_error(&output) {
-                    output.extend(self.node(*right, input, environment, depth + 1));
+                    output.extend(self.node(*right, input, environment, child_depth(depth)));
                 }
                 output
             }
             Operation::Array(child) => {
-                let results = self.node(*child, input, environment, depth + 1);
+                let results = self.node(*child, input, environment, child_depth(depth));
                 match collect_values(results) {
                     Ok(values) => vec![Ok(Value::array(values))],
                     Err(error) => one_error(error),
@@ -1620,12 +1726,12 @@ impl Evaluator<'_> {
                             Err(error) => return one_error(error),
                         },
                         KeyOperand::Computed(node) => self
-                            .node(*node, input, environment, depth + 1)
+                            .node(*node, input, environment, child_depth(depth))
                             .into_iter()
                             .map(|value| value.and_then(computed_key))
                             .collect(),
                     };
-                    let values = self.node(entry.value, input, environment, depth + 1);
+                    let values = self.node(entry.value, input, environment, child_depth(depth));
                     let mut next = Vec::new();
                     for candidate in &candidates {
                         for key in &keys {
@@ -1648,20 +1754,27 @@ impl Evaluator<'_> {
                 candidates.into_iter().map(Value::object).map(Ok).collect()
             }
             Operation::Unary { operator, child } => {
-                let values = self.node(*child, input, environment, depth + 1);
+                let values = self.node(*child, input, environment, child_depth(depth));
                 map_outcomes(values, |value| unary(*operator, value))
             }
             Operation::Binary {
                 operator,
                 left,
                 right,
-            } => self.binary(*operator, *left, *right, input, environment, depth + 1),
+            } => self.binary(
+                *operator,
+                *left,
+                *right,
+                input,
+                environment,
+                child_depth(depth),
+            ),
             Operation::Conditional {
                 branches,
                 alternative,
             } => {
                 for (condition, body) in branches {
-                    let conditions = self.node(*condition, input, environment, depth + 1);
+                    let conditions = self.node(*condition, input, environment, child_depth(depth));
                     if let Some(error) = first_error(&conditions) {
                         return one_error(error);
                     }
@@ -1669,10 +1782,10 @@ impl Evaluator<'_> {
                         .iter()
                         .any(|value| value.as_ref().is_ok_and(Value::is_truthy))
                     {
-                        return self.node(*body, input, environment, depth + 1);
+                        return self.node(*body, input, environment, child_depth(depth));
                     }
                 }
-                self.node(*alternative, input, environment, depth + 1)
+                self.node(*alternative, input, environment, child_depth(depth))
             }
             Operation::Bind {
                 value,
@@ -1680,7 +1793,7 @@ impl Evaluator<'_> {
                 body,
             } => {
                 let mut output = Vec::new();
-                for value in self.node(*value, input, environment, depth + 1) {
+                for value in self.node(*value, input, environment, child_depth(depth)) {
                     match value {
                         Ok(value) => {
                             let mut nested = environment.clone();
@@ -1694,7 +1807,12 @@ impl Evaluator<'_> {
                                 &mut charge,
                             ) {
                                 Ok(()) => {
-                                    output.extend(self.node(*body, input, &nested, depth + 1));
+                                    output.extend(self.node(
+                                        *body,
+                                        input,
+                                        &nested,
+                                        child_depth(depth),
+                                    ));
                                 }
                                 Err(error) => output.push(Err(error)),
                             }
@@ -1710,7 +1828,7 @@ impl Evaluator<'_> {
                 body,
             } => {
                 let mut output = Vec::new();
-                for value in self.node(*value, input, environment, depth + 1) {
+                for value in self.node(*value, input, environment, child_depth(depth)) {
                     match value {
                         Ok(value) => {
                             self.emit_bind_alternatives(
@@ -1781,11 +1899,11 @@ impl Evaluator<'_> {
                 output
             }
             Operation::Call { name, arguments } => match self.string(*name).cloned() {
-                Ok(name) => self.call(&name, arguments, input, environment, depth + 1),
+                Ok(name) => self.call(&name, arguments, input, environment, child_depth(depth)),
                 Err(error) => one_error(error),
             },
             Operation::TryCatch { expression, catch } => {
-                let values = self.node(*expression, input, environment, depth + 1);
+                let values = self.node(*expression, input, environment, child_depth(depth));
                 let mut output = Vec::new();
                 for value in values {
                     match value {
@@ -1796,7 +1914,7 @@ impl Evaluator<'_> {
                                     *catch,
                                     &catch_value(&error),
                                     environment,
-                                    depth + 1,
+                                    child_depth(depth),
                                 ));
                             }
                         }
@@ -1806,7 +1924,7 @@ impl Evaluator<'_> {
             }
             Operation::Label { symbol, body } => {
                 let mut output = Vec::new();
-                for result in self.node(*body, input, environment, depth + 1) {
+                for result in self.node(*body, input, environment, child_depth(depth)) {
                     if matches!(result, Err(VmError::Break { label }) if label == *symbol) {
                         break;
                     }
@@ -1819,7 +1937,14 @@ impl Evaluator<'_> {
                 operator,
                 path,
                 value,
-            } => self.assignment(*operator, *path, *value, input, environment, depth + 1),
+            } => self.assignment(
+                *operator,
+                *path,
+                *value,
+                input,
+                environment,
+                child_depth(depth),
+            ),
             operation => one_error(VmError::Unsupported {
                 operation: format!("{operation:?}").into(),
             }),
@@ -1980,6 +2105,10 @@ impl Evaluator<'_> {
                 return Vec::new();
             };
             let Some(value) = frame.next_value() else {
+                #[allow(
+                    clippy::expect_used,
+                    reason = "last_mut succeeded and the frame stack is unchanged."
+                )]
                 let frame = frames
                     .pop()
                     .expect("walk frame exists after last frame lookup");
@@ -2225,13 +2354,15 @@ impl Evaluator<'_> {
             | "pow" | "remainder" | "rint" | "round" | "scalb" | "scalbln" | "significand"
             | "sin" | "sinh" | "sqrt" | "tan" | "tanh" | "tgamma" | "trunc" | "y0" | "y1"
             | "yn" => self.math_call(name, arguments, input, environment, depth),
-            "paths" if arguments.is_empty() => match self.descendant_paths(input, depth + 1) {
-                Ok(paths) => paths
-                    .into_iter()
-                    .map(|path| Ok(path_value(&path)))
-                    .collect(),
-                Err(error) => one_error(error),
-            },
+            "paths" if arguments.is_empty() => {
+                match self.descendant_paths(input, child_depth(depth)) {
+                    Ok(paths) => paths
+                        .into_iter()
+                        .map(|path| Ok(path_value(&path)))
+                        .collect(),
+                    Err(error) => one_error(error),
+                }
+            }
             "paths" => self.paths_filter(arguments, input, environment, depth),
             "path" => self.path_outcomes(arguments, input, environment, depth),
             "pick" => self.pick(arguments, input, environment, depth),
@@ -2262,7 +2393,7 @@ impl Evaluator<'_> {
             "debug" => {
                 let values = arguments.first().map_or_else(
                     || vec![Ok(input.clone())],
-                    |argument| self.node(*argument, input, environment, depth + 1),
+                    |argument| self.node(*argument, input, environment, child_depth(depth)),
                 );
                 let mut output = Vec::new();
                 for value in values {
@@ -2291,12 +2422,8 @@ impl Evaluator<'_> {
                     Err(error) => return one_error(error),
                 };
                 let status_values = arguments.first().map_or_else(
-                    || {
-                        vec![Ok(Value::Number(
-                            Number::parse("5").expect("halt_error default status"),
-                        ))]
-                    },
-                    |argument| self.node(*argument, input, environment, depth + 1),
+                    || vec![Ok(Value::Number(Number::from_usize(5)))],
+                    |argument| self.node(*argument, input, environment, child_depth(depth)),
                 );
                 status_values
                     .into_iter()
@@ -2392,12 +2519,7 @@ impl Evaluator<'_> {
                     .and_then(InputCursor::current_context)
                     .map_or_else(
                         || input_context_value(environment, INPUT_LINE_NUMBER, "input_line_number"),
-                        |context| {
-                            Ok(Value::Number(
-                                Number::parse(&context.line_number.to_string())
-                                    .expect("a source line number is an admitted exact integer"),
-                            ))
-                        },
+                        |context| Ok(line_number_value(context.line_number)),
                     ),
             ],
             "input" => vec![
@@ -2464,7 +2586,7 @@ impl Evaluator<'_> {
             environment,
             depth,
         );
-        let flags_index = usize::from(matches!(name, "sub" | "gsub")) + 1;
+        let flags_index = if matches!(name, "sub" | "gsub") { 2 } else { 1 };
         let mut output = Vec::new();
         for pattern in &pattern_values {
             let array_allowed = matches!(name, "test" | "match" | "capture")
@@ -2556,6 +2678,10 @@ impl Evaluator<'_> {
                             },
                         )
                     }
+                    #[allow(
+                        clippy::unreachable,
+                        reason = "The regex shape check admits only the explicitly dispatched builtins."
+                    )]
                     _ => unreachable!("regex dispatch is exhaustive"),
                 };
                 match result {
@@ -2731,6 +2857,10 @@ impl Evaluator<'_> {
                 Err(error) => return one_error(error),
             }
         } else {
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+            )]
             self.node(arguments[0], input, environment, depth)
         };
         let mut index = Object::new();
@@ -3014,9 +3144,7 @@ impl Evaluator<'_> {
         }
         indices.resize(dimensions.len(), 0);
         current.clear();
-        for dimension in dimensions {
-            current.push(dimension[0].clone());
-        }
+        current.extend(dimensions.iter().filter_map(|d| d.first().cloned()));
 
         loop {
             if let Err(error) = self.enter(depth) {
@@ -3026,19 +3154,8 @@ impl Evaluator<'_> {
                 return false;
             }
 
-            let mut position = dimensions.len();
-            loop {
-                if position == 0 {
-                    return true;
-                }
-                position -= 1;
-                indices[position] = indices[position].saturating_add(1);
-                if indices[position] < dimensions[position].len() {
-                    current[position] = dimensions[position][indices[position]].clone();
-                    break;
-                }
-                indices[position] = 0;
-                current[position] = dimensions[position][0].clone();
+            if !advance_combination(dimensions, &mut indices, current) {
+                return true;
             }
         }
     }
@@ -3112,6 +3229,10 @@ impl Evaluator<'_> {
                 for value in &values {
                     let combination = match (value, &suffix) {
                         (Ok(value), Ok(suffix)) => {
+                            #[allow(
+                                clippy::arithmetic_side_effects,
+                                reason = "One extra element fits because the suffix is a non-ZST allocated slice."
+                            )]
                             let mut combination = Vec::with_capacity(suffix.len() + 1);
                             combination.push(*value);
                             combination.extend(suffix.iter().copied());
@@ -3261,6 +3382,10 @@ impl Evaluator<'_> {
             return flatten(input, None).map_or_else(one_error, |value| vec![Ok(value)]);
         }
         let mut output = Vec::new();
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "This dispatch arm requires a nonempty argument list before selecting the first argument."
+        )]
         for requested in self.node(arguments[0], input, environment, depth) {
             let requested = match requested {
                 Ok(Value::Number(number)) => match number.exact_index() {
@@ -3373,6 +3498,10 @@ impl Evaluator<'_> {
         };
         let entries = match to_entries(input) {
             Ok(Value::Array(entries)) => entries,
+            #[allow(
+                clippy::unreachable,
+                reason = "The to_entries result constructor always wraps a vector in Value::Array."
+            )]
             Ok(_) => unreachable!("to_entries always returns an array"),
             Err(error) => return one_error(error),
         };
@@ -3430,6 +3559,10 @@ impl Evaluator<'_> {
                 groups.push(Vec::new());
                 previous = Some(key);
             }
+            #[allow(
+                clippy::expect_used,
+                reason = "The first item and every key change create a group before inserting into it."
+            )]
             groups.last_mut().expect("group was created").push(value);
         }
         vec![Ok(Value::array(
@@ -3492,7 +3625,13 @@ impl Evaluator<'_> {
                 let success = result.is_ok();
                 output.push(result);
                 if success {
-                    emitted += 1;
+                    #[allow(
+                        clippy::arithmetic_side_effects,
+                        reason = "Emission stops at the requested positive count."
+                    )]
+                    {
+                        emitted += 1;
+                    }
                 }
                 success && emitted < count
             });
@@ -3652,13 +3791,13 @@ impl Evaluator<'_> {
         let Some(filter) = arguments.first() else {
             return one_error(invalid("paths filter missing"));
         };
-        let candidates = match self.descendant_path_values(input, depth + 1) {
+        let candidates = match self.descendant_path_values(input, child_depth(depth)) {
             Ok(candidates) => candidates,
             Err(error) => return one_error(error),
         };
         let mut output = Vec::new();
         for (path, value) in candidates.into_iter().skip(1) {
-            let values = self.node(*filter, &value, environment, depth + 1);
+            let values = self.node(*filter, &value, environment, child_depth(depth));
             for value in values {
                 match value {
                     Ok(value) if value.is_truthy() => output.push(Ok(path_value(&path))),
@@ -4100,7 +4239,7 @@ impl Evaluator<'_> {
         if let Err(error) = self.enter(depth) {
             return vec![Err(error)];
         }
-        let operation = match self.bytecode.instructions().get(node as usize) {
+        let operation = match self.bytecode.instructions().get(crate::operand_index(node)) {
             Some(instruction) => instruction.operation.clone(),
             None => return vec![Err(invalid("path instruction missing"))],
         };
@@ -4112,7 +4251,7 @@ impl Evaluator<'_> {
                     Err(error) => return vec![Err(error)],
                 };
                 let mut output = Vec::new();
-                for result in self.path_values(base, input, environment, depth + 1) {
+                for result in self.path_values(base, input, environment, child_depth(depth)) {
                     let (path, value) = match result {
                         Ok(value) => value,
                         Err(error) => {
@@ -4135,7 +4274,7 @@ impl Evaluator<'_> {
             }
             Operation::AccessIndex { base, index } => {
                 let mut output = Vec::new();
-                for result in self.path_values(base, input, environment, depth + 1) {
+                for result in self.path_values(base, input, environment, child_depth(depth)) {
                     let (path, value) = match result {
                         Ok(value) => value,
                         Err(error) => {
@@ -4143,7 +4282,7 @@ impl Evaluator<'_> {
                             return output;
                         }
                     };
-                    for index in self.node(index, input, environment, depth + 1) {
+                    for index in self.node(index, input, environment, child_depth(depth)) {
                         let index = match index {
                             Ok(index) => index,
                             Err(error) => {
@@ -4174,7 +4313,7 @@ impl Evaluator<'_> {
             }
             Operation::Iterate(base) => {
                 let mut output = Vec::new();
-                for result in self.path_values(base, input, environment, depth + 1) {
+                for result in self.path_values(base, input, environment, child_depth(depth)) {
                     let (path, value) = match result {
                         Ok(value) => value,
                         Err(error) => {
@@ -4205,13 +4344,15 @@ impl Evaluator<'_> {
                 }
                 output
             }
-            Operation::RecursiveDescent => match self.descendant_path_values(input, depth + 1) {
-                Ok(values) => values.into_iter().map(Ok).collect(),
-                Err(error) => vec![Err(error)],
-            },
+            Operation::RecursiveDescent => {
+                match self.descendant_path_values(input, child_depth(depth)) {
+                    Ok(values) => values.into_iter().map(Ok).collect(),
+                    Err(error) => vec![Err(error)],
+                }
+            }
             Operation::Pipe { left, right } => {
                 let mut output = Vec::new();
-                for result in self.path_values(left, input, environment, depth + 1) {
+                for result in self.path_values(left, input, environment, child_depth(depth)) {
                     let (prefix, value) = match result {
                         Ok(value) => value,
                         Err(error) => {
@@ -4219,7 +4360,7 @@ impl Evaluator<'_> {
                             return output;
                         }
                     };
-                    for result in self.path_values(right, &value, environment, depth + 1) {
+                    for result in self.path_values(right, &value, environment, child_depth(depth)) {
                         let (relative, selected) = match result {
                             Ok(value) => value,
                             Err(error) => {
@@ -4235,15 +4376,15 @@ impl Evaluator<'_> {
                 output
             }
             Operation::Comma { left, right } => {
-                let mut output = self.path_values(left, input, environment, depth + 1);
+                let mut output = self.path_values(left, input, environment, child_depth(depth));
                 if output.iter().any(Result::is_err) {
                     return output;
                 }
-                output.extend(self.path_values(right, input, environment, depth + 1));
+                output.extend(self.path_values(right, input, environment, child_depth(depth)));
                 output
             }
             Operation::Optional(child) => {
-                let values = self.path_values(child, input, environment, depth + 1);
+                let values = self.path_values(child, input, environment, child_depth(depth));
                 if values
                     .last()
                     .is_some_and(|result| result.as_ref().is_err_and(is_catchable_error))
@@ -4267,7 +4408,7 @@ impl Evaluator<'_> {
                             return vec![Err(raised(input.clone()))];
                         };
                         return self
-                            .node(*argument, input, environment, depth + 1)
+                            .node(*argument, input, environment, child_depth(depth))
                             .into_iter()
                             .map(|result| result.map_or_else(Err, |value| Err(raised(value))))
                             .collect();
@@ -4280,7 +4421,7 @@ impl Evaluator<'_> {
                     return vec![Err(invalid("select argument missing"))];
                 };
                 let mut output = Vec::new();
-                for result in self.node(*argument, input, environment, depth + 1) {
+                for result in self.node(*argument, input, environment, child_depth(depth)) {
                     match result {
                         Ok(value) if value.is_truthy() => {
                             output.push(Ok((Path::root(), input.clone())));

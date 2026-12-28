@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public behavior tests for bounded fold composition in user-defined filters.
 
 use std::sync::{
@@ -113,7 +115,7 @@ fn user_foreach_extraction_has_its_own_scope_and_cardinality() {
     assert_eq!(
         evaluate("def f: foreach .[] as $x (0; . + $x; empty); f", "[1,2]")
             .expect("empty extraction evaluates"),
-        [] as [tq_core::Value; 0]
+        <[tq_core::Value; 0]>::default()
     );
 }
 

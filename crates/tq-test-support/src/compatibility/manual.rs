@@ -492,7 +492,7 @@ pub fn read_manual_review_case_ids(
         })?;
         if name != "completeness.toon" {
             for name in ["examples", "coverage_notes"] {
-                let Some(rows) = ledger[name].as_array() else {
+                let Some(rows) = ledger.get(name).and_then(Value::as_array) else {
                     continue;
                 };
                 for row in rows {
@@ -506,7 +506,7 @@ pub fn read_manual_review_case_ids(
                     }
                 }
             }
-            if let Some(edges) = ledger["coverage_evidence"].as_array() {
+            if let Some(edges) = ledger.get("coverage_evidence").and_then(Value::as_array) {
                 for edge in edges {
                     let id = edge["case_id"].as_str().ok_or_else(|| {
                         ManualInventoryError::Invalid(format!(
@@ -519,7 +519,7 @@ pub fn read_manual_review_case_ids(
             }
         }
         if name == "completeness.toon"
-            && let Some(requirements) = ledger["requirements"].as_array()
+            && let Some(requirements) = ledger.get("requirements").and_then(Value::as_array)
         {
             for requirement in requirements {
                 if requirement["evidence_kind"] == "catalog-case"
@@ -552,6 +552,10 @@ pub fn manual_verdict_counts(
         .ok_or_else(|| DisparityValidationError::Report("cases must be an array".to_owned()))?;
     let mut counts = ManualVerdictCounts::default();
     for case in cases {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Each row contributes at most once to a category, bounded by the allocated input row count."
+        )]
         match case["verdict"].as_str() {
             Some("match") => counts.exact_matches += 1,
             Some("disparity") => counts.reviewed_disparities += 1,
@@ -564,6 +568,24 @@ pub fn manual_verdict_counts(
         }
     }
     Ok(counts)
+}
+
+fn case_indices(
+    cases: &[Value],
+) -> Result<std::collections::BTreeMap<&str, usize>, DisparityValidationError> {
+    let mut row_indices = std::collections::BTreeMap::new();
+    for (index, case) in cases.iter().enumerate() {
+        let id = case["id"].as_str().ok_or_else(|| {
+            DisparityValidationError::Report("every case needs a scalar id".to_owned())
+        })?;
+        if row_indices.insert(id, index).is_some() {
+            return Err(DisparityValidationError::Report(format!(
+                "duplicate report case ID: {id}"
+            )));
+        }
+    }
+
+    Ok(row_indices)
 }
 
 /// Applies explicit reviewed disparity approvals to a comparison report.
@@ -582,20 +604,7 @@ pub fn apply_reviewed_disparities(
     let cases = report["cases"]
         .as_array()
         .ok_or_else(|| DisparityValidationError::Report("cases must be an array".to_owned()))?;
-    let mut rows = BTreeSet::new();
-    let mut row_indices = std::collections::BTreeMap::new();
-    for (index, case) in cases.iter().enumerate() {
-        let id = case["id"].as_str().ok_or_else(|| {
-            DisparityValidationError::Report("every case needs a scalar id".to_owned())
-        })?;
-        if !rows.insert(id.to_owned()) {
-            return Err(DisparityValidationError::Report(format!(
-                "duplicate report case ID: {id}"
-            )));
-        }
-        row_indices.insert(id.to_owned(), index);
-    }
-
+    let row_indices = case_indices(cases)?;
     let mut validated = Vec::with_capacity(approvals.len());
     let mut approved_ids = BTreeSet::new();
     for approval in approvals {
@@ -605,12 +614,14 @@ pub fn apply_reviewed_disparities(
                 approval.case_id.clone(),
             ));
         }
-        let Some(&index) = row_indices.get(&approval.case_id) else {
+        let Some(&index) = row_indices.get(approval.case_id.as_str()) else {
             return Err(DisparityValidationError::UnknownCase(
                 approval.case_id.clone(),
             ));
         };
-        let case = &cases[index];
+        let case = cases
+            .get(index)
+            .ok_or_else(|| DisparityValidationError::Report("missing indexed case".to_owned()))?;
         let preapproved = case["verdict"].as_str() == Some("disparity");
         if !preapproved && case["verdict"].as_str() != Some("failure") {
             return Err(DisparityValidationError::Stale {
@@ -650,12 +661,16 @@ pub fn apply_reviewed_disparities(
                 reason: "observed contract must contain a semantic difference".to_owned(),
             });
         }
-        let observed_summary = differences[0]["summary"].as_str().ok_or_else(|| {
-            DisparityValidationError::Report(format!(
-                "{}: semantic difference needs a summary",
-                approval.case_id
-            ))
-        })?;
+        let observed_summary = differences
+            .first()
+            .and_then(|d| d.get("summary"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                DisparityValidationError::Report(format!(
+                    "{}: semantic difference needs a summary",
+                    approval.case_id
+                ))
+            })?;
         if observed_summary != approval.difference_summary {
             return Err(DisparityValidationError::Stale {
                 case_id: approval.case_id.clone(),
@@ -670,10 +685,18 @@ pub fn apply_reviewed_disparities(
         DisparityValidationError::Report("cases changed while validating approvals".to_owned())
     })?;
     for (index, approval) in validated.into_iter().zip(approvals) {
-        cases[index]["verdict"] = Value::String("disparity".to_owned());
-        cases[index]["reason"] = Value::String(approval.rationale.clone());
-        cases[index]["reviewed_disparity"] = serde_json::to_value(approval)
+        let case = cases
+            .get_mut(index)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| DisparityValidationError::Report("missing indexed case".to_owned()))?;
+        case.insert("verdict".to_owned(), Value::String("disparity".to_owned()));
+        case.insert(
+            "reason".to_owned(),
+            Value::String(approval.rationale.clone()),
+        );
+        let disparity = serde_json::to_value(approval)
             .map_err(|error| DisparityValidationError::Report(error.to_string()))?;
+        case.insert("reviewed_disparity".to_owned(), disparity);
     }
     manual_verdict_counts(report)
 }
@@ -691,13 +714,23 @@ fn validate_approval_evidence(
         });
     }
     for role in ["jq", "tq"] {
-        if case[role]["state"].as_str() != Some("executed") {
+        if case
+            .get(role)
+            .and_then(|v| v.get("state"))
+            .and_then(Value::as_str)
+            != Some("executed")
+        {
             return Err(DisparityValidationError::Stale {
                 case_id: approval.case_id.clone(),
                 reason: format!("{role} observation is not executed"),
             });
         }
-        if case[role]["process_status"].as_str() != Some("exited") {
+        if case
+            .get(role)
+            .and_then(|v| v.get("process_status"))
+            .and_then(Value::as_str)
+            != Some("exited")
+        {
             return Err(DisparityValidationError::Stale {
                 case_id: approval.case_id.clone(),
                 reason: format!("{role} observation did not exit normally"),
@@ -807,6 +840,10 @@ pub fn validate_gap_inventory(
             reference_discrepancies: 0,
         },
         |mut summary, entry| {
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "Each row contributes at most once to a category, bounded by the allocated input row count."
+            )]
             match entry.baseline_verdict {
                 GapBaselineVerdict::Failure => summary.failures += 1,
                 GapBaselineVerdict::ExpectedDifference => summary.expected_differences += 1,
@@ -1279,6 +1316,10 @@ fn validate_catalog_identity(
         None => failures.push(format!("{id}: missing catalog fingerprint")),
     }
     if let Some(catalog_case) = catalog_case {
+        #[allow(
+            clippy::expect_used,
+            reason = "ContractKind is a fieldless enum serialized as a JSON string."
+        )]
         let expected_contract =
             serde_json::to_value(catalog_case.expected.contract).expect("contract serializes");
         if case["contract"] != expected_contract {
@@ -1338,13 +1379,15 @@ fn validate_encoding_campaigns(
         ));
         return;
     };
+    let jq = &compact["jq"];
+    let tq = &compact["tq"];
     if !is_disparity
         && (compact["exact"] != true
-            || !compact["jq"]["stdout_hex"].is_string()
-            || compact["jq"]["stdout_hex"] != compact["tq"]["stdout_hex"]
-            || compact["jq"]["exit_code"] != compact["tq"]["exit_code"]
-            || compact["jq"]["error_class"] != compact["tq"]["error_class"]
-            || compare_stderr && compact["jq"]["stderr_hex"] != compact["tq"]["stderr_hex"]
+            || !jq["stdout_hex"].is_string()
+            || jq["stdout_hex"] != tq["stdout_hex"]
+            || jq["exit_code"] != tq["exit_code"]
+            || jq["error_class"] != tq["error_class"]
+            || compare_stderr && jq["stderr_hex"] != tq["stderr_hex"]
             || !compact_differences.is_empty())
     {
         failures.push(format!("{id}: mismatch (exact compact JSON contract)"));

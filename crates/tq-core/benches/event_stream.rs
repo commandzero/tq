@@ -9,18 +9,20 @@ mod support;
 
 fn benchmarks(c: &mut criterion::Criterion) {
     support::validate_small_contract();
-    let plan = analyze_with_context(
-        resolve(parse(support::QUERY).unwrap(), &ResolveOptions::default()).unwrap(),
-        AnalysisContext {
-            event_input: true,
-            whole_input: false,
-            automatic_streaming: false,
-        },
-    )
-    .compile()
-    .unwrap()
-    .event_plan()
-    .unwrap();
+    let query = support::verified(parse(support::QUERY));
+    let resolved = support::verified(resolve(query, &ResolveOptions::default()));
+    let compiled = support::verified(
+        analyze_with_context(
+            resolved,
+            AnalysisContext {
+                event_input: true,
+                whole_input: false,
+                automatic_streaming: false,
+            },
+        )
+        .compile(),
+    );
+    let plan = support::verified(compiled.event_plan());
     let mut group = c.benchmark_group("event-stream/execute-events");
     for shape in support::SHAPES {
         for size in support::SIZES {
@@ -30,18 +32,18 @@ fn benchmarks(c: &mut criterion::Criterion) {
                     .records
                     .iter()
                     .filter(|record| {
-                        let json = record.to_json().unwrap();
-                        match class {
-                            "accepted" => {
-                                json.as_array().unwrap().len() == 2
-                                    && json[0].as_array().unwrap().len() == 1
+                        let json = support::verified(record.to_json());
+                        let fields =
+                            support::verified(json.as_array().ok_or("expected a record array"));
+                        match (class, fields.as_slice()) {
+                            ("accepted" | "rejected", [path, _]) => {
+                                let path = support::verified(
+                                    path.as_array().ok_or("expected a path array"),
+                                );
+                                (path.len() == 1) == (class == "accepted")
                             }
-                            "rejected" => {
-                                json.as_array().unwrap().len() == 2
-                                    && json[0].as_array().unwrap().len() != 1
-                            }
-                            "end" => json.as_array().unwrap().len() == 1,
-                            _ => true,
+                            ("end", [_]) | ("mixed", _) => true,
+                            _ => false,
                         }
                     })
                     .cloned()
@@ -49,12 +51,11 @@ fn benchmarks(c: &mut criterion::Criterion) {
                 let mut actual = Vec::new();
                 for record in &records {
                     let mut vm = Vm::new_events(&plan, record.clone(), VmLimits::default());
-                    vm.for_each_result(|value| {
+                    crate::support::verified(vm.for_each_result(|value| {
                         actual.push(value);
                         true
-                    })
-                    .unwrap();
-                    assert_eq!(vm.take_effects(), [] as [u8; 0]);
+                    }));
+                    assert_eq!(vm.take_effects(), <[u8; 0]>::default());
                 }
                 let expected = if class == "accepted" || class == "mixed" {
                     fixture.results.clone()
@@ -62,7 +63,7 @@ fn benchmarks(c: &mut criterion::Criterion) {
                     Vec::new()
                 };
                 assert_eq!(actual, expected);
-                group.throughput(Throughput::Elements(records.len() as u64));
+                group.throughput(Throughput::Elements(support::count(records.len())));
                 group.bench_function(BenchmarkId::new(format!("{class}/{shape}"), size), |b| {
                     b.iter(|| {
                         for record in &records {
@@ -71,11 +72,10 @@ fn benchmarks(c: &mut criterion::Criterion) {
                                 black_box(record.clone()),
                                 VmLimits::default(),
                             );
-                            vm.for_each_result(|value| {
+                            crate::support::verified(vm.for_each_result(|value| {
                                 black_box(value);
                                 true
-                            })
-                            .unwrap();
+                            }));
                             black_box(vm.take_effects());
                         }
                     });

@@ -102,6 +102,10 @@ pub struct CapabilityCounts {
 }
 
 impl CapabilityCounts {
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The caller counts at most one disposition per entry in the allocated capability table."
+    )]
     pub(crate) fn record(&mut self, disposition: CapabilityDisposition) {
         match disposition {
             CapabilityDisposition::Supported => self.supported += 1,
@@ -264,6 +268,7 @@ impl CompatibilityReport {
             differences
         );
         if let Some(reference) = &self.reference_execution {
+            #[allow(clippy::expect_used, reason = "The formatters only write primitive fields into a String, whose fmt::Write implementation cannot fail.")]
             writeln!(output, "jq reference ({}): structured-program prefix args {:?}; raw input and raw CLI arguments unchanged; captured bytes verbatim", reference.target, reference.jq_structured_program_prefix_args)
                 .expect("write reference execution configuration");
         }
@@ -275,8 +280,16 @@ impl CompatibilityReport {
                     .iter()
                     .any(|observation| observation.state == ObservationState::HarnessError)
         }) {
+            #[allow(
+                clippy::expect_used,
+                reason = "The formatters only write primitive fields into a String, whose fmt::Write implementation cannot fail."
+            )]
             writeln!(output, "- {}", case.id).expect("write report to string");
             for difference in &case.semantic_diffs {
+                #[allow(
+                    clippy::expect_used,
+                    reason = "The formatters only write primitive fields into a String, whose fmt::Write implementation cannot fail."
+                )]
                 writeln!(
                     output,
                     "  {:?}/{} vs {:?}/{}: {}",
@@ -289,6 +302,10 @@ impl CompatibilityReport {
                 .expect("write report to string");
             }
             for failure in &case.contract_failures {
+                #[allow(
+                    clippy::expect_used,
+                    reason = "The formatters only write primitive fields into a String, whose fmt::Write implementation cannot fail."
+                )]
                 writeln!(
                     output,
                     "  {:?}/{}: {}",
@@ -303,6 +320,10 @@ impl CompatibilityReport {
                 .iter()
                 .filter(|value| value.state == ObservationState::HarnessError)
             {
+                #[allow(
+                    clippy::expect_used,
+                    reason = "The formatters only write primitive fields into a String, whose fmt::Write implementation cannot fail."
+                )]
                 writeln!(
                     output,
                     "  {:?}/{}: {}",
@@ -331,12 +352,17 @@ fn format_name(format: Option<FixtureFormat>) -> &'static str {
 /// Lowercase hexadecimal encoding used to preserve arbitrary report bytes.
 #[must_use]
 pub fn encode_hex(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .fold(String::with_capacity(bytes.len() * 2), |mut hex, byte| {
-            write!(hex, "{byte:02x}").expect("write bytes to string");
-            hex
-        })
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(bytes.len());
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "Each nibble is in 0..16 and the hexadecimal alphabet contains sixteen bytes."
+    )]
+    for byte in bytes {
+        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    encoded
 }
 
 /// Checks one of the fixed tq-native identity contracts against an observation.
@@ -440,7 +466,7 @@ pub fn tq_contract_matches(contract: TqContract, observation: &ToolObservation) 
 fn decode_hex(hex: &str) -> Option<Vec<u8>> {
     (0..hex.len())
         .step_by(2)
-        .map(|index| u8::from_str_radix(hex.get(index..index + 2)?, 16).ok())
+        .map(|index| u8::from_str_radix(hex.get(index..index.checked_add(2)?)?, 16).ok())
         .collect()
 }
 

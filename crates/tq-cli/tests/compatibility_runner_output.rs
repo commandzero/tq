@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Real-CLI compatibility runner coverage for native output framing.
 
 #![cfg(unix)]
@@ -163,7 +165,7 @@ fn real_runner_preserves_unframed_empty_error_contract() {
     ));
     let observation = tq_observation(&report);
     assert_eq!(observation.state, ObservationState::Executed);
-    assert_eq!(observation.results, [] as [serde_json::Value; 0]);
+    assert_eq!(observation.results, <[serde_json::Value; 0]>::default());
     assert_eq!(observation.exit_code, Some(5));
     assert_eq!(observation.error_class, Some(ErrorClass::RuntimeTypePath));
     assert_eq!(observation.stdout_hex, Some(encode_hex(b"")));

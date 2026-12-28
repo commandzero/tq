@@ -13,15 +13,18 @@ use tq_toon::DecoderConfig;
 
 pub fn stream(format: &str, bytes: &[u8], emit: impl FnMut(Value) -> Result<(), String>) {
     match format {
-        "json" => stream_json(Cursor::new(bytes), StreamOptions::default(), emit).unwrap(),
-        "toon" => stream_toon(
+        "json" => crate::support::verified(stream_json(
+            Cursor::new(bytes),
+            StreamOptions::default(),
+            emit,
+        )),
+        "toon" => crate::support::verified(stream_toon(
             Cursor::new(bytes),
             DecoderConfig::default(),
             StreamOptions::default(),
             emit,
-        )
-        .unwrap(),
-        _ => panic!("unknown input format"),
+        )),
+        _ => crate::support::verified(Err("unknown input format")),
     }
 }
 
@@ -40,13 +43,11 @@ pub fn encode(format: &str, values: &[Value], writer: &mut impl Write) {
         },
         ..OutputOptions::default()
     };
-    let mut sequence = NativeOutputSequence::new(
-        NativeFormat::from_output(output)
-            .select_output(options)
-            .unwrap(),
-    );
+    let mut sequence = NativeOutputSequence::new(crate::support::verified(
+        NativeFormat::from_output(output).select_output(options),
+    ));
     for value in values {
-        sequence.write_result(writer, value).unwrap();
+        crate::support::verified(sequence.write_result(writer, value));
     }
-    sequence.finish(writer).unwrap();
+    crate::support::verified(sequence.finish(writer));
 }

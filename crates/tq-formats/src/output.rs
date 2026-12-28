@@ -293,7 +293,11 @@ impl NativeOutputSequence {
                 crate::adapters::decode_yaml(&encoded, "strict conversion").map_err(|_| {
                     OutputError::Profile("strict conversion cannot decode the YAML representation")
                 })?;
-            if decoded.len() != 1 || decoded[0].value != *value {
+            if decoded.len() != 1
+                || decoded
+                    .first()
+                    .is_none_or(|document| document.value != *value)
+            {
                 return Err(OutputError::Profile(
                     "strict conversion would change the shared value through YAML",
                 ));
@@ -360,7 +364,13 @@ fn write_document(
 ) -> Result<(), OutputError> {
     match options.format {
         OutputFormat::Csv | OutputFormat::Tsv => {
-            unreachable!("delimited output requires its command-scoped row shape")
+            #[allow(
+                clippy::unreachable,
+                reason = "The command-scoped delimited writer handles these formats before document dispatch."
+            )]
+            {
+                unreachable!("delimited output requires its command-scoped row shape")
+            }
         }
         OutputFormat::Toon => match options.toon_framing {
             ToonFraming::Sequence => {
@@ -374,6 +384,10 @@ fn write_document(
                     .map_err(map_toon_writer_error)?;
                 writer.write_all(b"\n")?;
             }
+            #[allow(
+                clippy::unreachable,
+                reason = "The sequence writer buffers the unframed representation and bypasses document dispatch."
+            )]
             ToonFraming::Unframed => unreachable!("unframed TOON is buffered by the sequence"),
         },
         OutputFormat::JsonSequence => {
@@ -693,7 +707,7 @@ mod tests {
                 )
                 .is_err()
             );
-            assert_eq!(output, [] as [u8; 0]);
+            assert_eq!(output, <[u8; 0]>::default());
         }
     }
 
@@ -748,6 +762,6 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(empty, [] as [u8; 0]);
+        assert_eq!(empty, <[u8; 0]>::default());
     }
 }

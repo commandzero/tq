@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public VM resource coverage for pull-driven SQL built-ins.
 
 use std::sync::{

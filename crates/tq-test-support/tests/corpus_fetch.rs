@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! HTTP acquisition, cache validation, and atomicity contract tests.
 
 use std::{

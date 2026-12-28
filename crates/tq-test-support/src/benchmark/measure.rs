@@ -35,7 +35,6 @@ use nix::unistd::Pid;
 #[must_use]
 pub fn collector_source_sha256() -> String {
     use sha2::{Digest as _, Sha256};
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hash = Sha256::new();
     for source in [
         include_bytes!("measure.rs").as_slice(),
@@ -54,15 +53,7 @@ pub fn collector_source_sha256() -> String {
         hash.update(source.len().to_le_bytes());
         hash.update(source);
     }
-    hash.finalize()
-        .iter()
-        .flat_map(|byte| {
-            [
-                char::from(HEX[usize::from(byte >> 4)]),
-                char::from(HEX[usize::from(byte & 15)]),
-            ]
-        })
-        .collect()
+    crate::compatibility::encode_hex(&hash.finalize())
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -267,7 +258,9 @@ impl CaptureWorkers {
         let mut drained = !wait_for_eof;
         let mut drain_timed_out = false;
         if wait_for_eof {
-            let deadline = now() + CAPTURE_DRAIN_TIMEOUT;
+            let deadline = now()
+                .checked_add(CAPTURE_DRAIN_TIMEOUT)
+                .ok_or_else(|| io::Error::other("measurement deadline overflow"))?;
             loop {
                 // Observe the clock before completion: readers may finish while
                 // this supervisor is descheduled across the deadline.
@@ -437,9 +430,8 @@ fn capture_stream(
                     let remaining = output_limit.saturating_sub(retained_bytes);
                     let retained = remaining.min(u64::try_from(read).unwrap_or(u64::MAX));
                     if retained > 0 {
-                        let retained =
-                            usize::try_from(retained).expect("capture chunk length fits usize");
-                        file.write_all(&buffer[..retained])?;
+                        let retained = usize::try_from(retained).map_err(io::Error::other)?;
+                        file.write_all(buffer.split_at(retained).0)?;
                         retained_bytes = retained_bytes
                             .saturating_add(u64::try_from(retained).unwrap_or(u64::MAX));
                     }
@@ -940,6 +932,10 @@ fn measure_prepared_impl(
                 // for sampled enforcement; authoritative wait4 RSS remains
                 // exact-child-only.
                 .map(|_| spawn_rss_sampler(shared_process_group.map_or(process_id, |group| {
+                    #[allow(
+                        clippy::expect_used,
+                        reason = "A live Unix process group ID is a positive pid_t and fits in u32."
+                    )]
                     u32::try_from(group.as_raw()).expect("worker process group fits u32")
                 })))
                 .transpose()?
@@ -1194,7 +1190,9 @@ fn spawn_rss_sampler_with_probe(
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn terminate_until_observed(owner: &mut NativeChild) -> io::Result<()> {
     owner.terminate()?;
-    let deadline = Instant::now() + CLEANUP_TIMEOUT;
+    let deadline = Instant::now()
+        .checked_add(CLEANUP_TIMEOUT)
+        .ok_or_else(|| io::Error::other("measurement deadline overflow"))?;
     while !owner.observe_exit()? {
         if Instant::now() >= deadline {
             return Err(io::Error::new(
@@ -1235,7 +1233,9 @@ fn inspect_processes() -> io::Result<std::process::Output> {
     let child = command.spawn()?;
     let mut owner = NativeChild::new(child);
     let waited = (|| {
-        let deadline = Instant::now() + Duration::from_millis(250);
+        let deadline = Instant::now()
+            .checked_add(Duration::from_millis(250))
+            .ok_or_else(|| io::Error::other("measurement deadline overflow"))?;
         loop {
             if stdout.as_file().metadata()?.len() > CAPTURE_LIMIT
                 || stderr.as_file().metadata()?.len() > CAPTURE_LIMIT
@@ -1318,6 +1318,10 @@ fn parse_process_group_rss(
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[allow(
+    clippy::expect_used,
+    reason = "Both fixed polling intervals are subsecond durations with microsecond counts below u64::MAX."
+)]
 fn measurement_protocol(has_rss_sampler: bool, worker_process_group: bool) -> MeasurementProtocol {
     let rss_method = if has_rss_sampler {
         let scope = if worker_process_group {

@@ -63,15 +63,18 @@ impl ColorPalette {
             return Self::default();
         }
         Self {
-            styles: std::array::from_fn(|index| {
-                styles[index].or(styles[3]).unwrap_or_default().to_owned()
-            }),
+            styles: styles.map(|style| style.or(styles[3]).unwrap_or_default().to_owned()),
         }
     }
 
     /// Returns an SGR parameter string without the escape prefix or terminator.
     #[must_use]
     pub fn style(&self, role: ColorRole) -> &str {
+        #[allow(
+            clippy::indexing_slicing,
+            clippy::as_conversions,
+            reason = "ColorRole is repr(usize) with consecutive discriminants 0 through 7 for the eight palette slots."
+        )]
         &self.styles[role as usize]
     }
 }
@@ -103,42 +106,57 @@ pub fn write_span<W: Write + ?Sized>(
         return Ok(());
     }
     let style = palette.style(role).as_bytes();
-    let overhead = style.len() + 3 + RESET.len();
+    let overhead = style
+        .len()
+        .checked_add(3)
+        .and_then(|length| length.checked_add(RESET.len()))
+        .ok_or(io::ErrorKind::InvalidInput)?;
     let mut stack = [0_u8; CHUNK];
     let mut large;
-    let buffer = if overhead + 4 <= CHUNK {
+    let buffer = if overhead <= CHUNK - 4 {
         &mut stack[..]
     } else {
-        large = vec![0; overhead + CHUNK];
+        large = vec![
+            0;
+            overhead
+                .checked_add(CHUNK)
+                .ok_or(io::ErrorKind::InvalidInput)?
+        ];
         &mut large[..]
     };
-    buffer[..2].copy_from_slice(b"\x1b[");
-    buffer[2..2 + style.len()].copy_from_slice(style);
-    buffer[2 + style.len()] = b'm';
-    let prefix = style.len() + 3;
+    let mut payload = &mut buffer[..];
+    payload.write_all(b"\x1b[")?;
+    payload.write_all(style)?;
+    payload.write_all(b"m")?;
+    let remaining = payload.len();
+    let prefix = buffer.len().abs_diff(remaining);
+    let capacity = buffer.len().abs_diff(overhead);
+
     for part in bytes.split_inclusive(|byte| matches!(byte, b'\r' | b'\n' | 0x1e)) {
         let (mut content, boundary) = if part
             .last()
             .is_some_and(|byte| matches!(byte, b'\r' | b'\n' | 0x1e))
         {
-            part.split_at(part.len() - 1)
+            part.split_at(part.len().abs_diff(1))
         } else {
             (part, &[][..])
         };
         while !content.is_empty() {
-            let mut count = content.len().min(buffer.len() - overhead);
-            // Do not insert SGR inside an encoded UTF-8 codepoint.
-            if count < content.len() {
-                while count > 0 && content[count] & 0xc0 == 0x80 {
-                    count -= 1;
-                }
+            let mut count = content.len().min(capacity);
+            while content.get(count).is_some_and(|byte| byte & 0xc0 == 0x80) {
+                count = count.checked_sub(1).ok_or(io::ErrorKind::InvalidData)?;
             }
-            debug_assert!(count > 0, "a chunk has room for a UTF-8 codepoint");
-            buffer[prefix..prefix + count].copy_from_slice(&content[..count]);
-            let end = prefix + count + RESET.len();
-            buffer[prefix + count..end].copy_from_slice(RESET);
-            write_styled_bytes(writer, &buffer[..end])?;
-            content = &content[count..];
+            if count == 0 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let (chunk, rest) = content.split_at(count);
+            let mut payload = buffer.split_at_mut(prefix).1;
+            payload.write_all(chunk)?;
+            payload.write_all(RESET)?;
+            let remaining = payload.len();
+            let end = buffer.len().abs_diff(remaining);
+            write_styled_bytes(writer, buffer.split_at(end).0)?;
+            content = rest;
         }
         writer.write_all(boundary)?;
     }
@@ -157,7 +175,7 @@ pub fn write_styled_bytes<W: Write + ?Sized>(writer: &mut W, bytes: &[u8]) -> io
         let error = match writer.write(remaining) {
             Ok(0) => io::Error::from(io::ErrorKind::WriteZero),
             Ok(count) => {
-                remaining = &remaining[count..];
+                remaining = remaining.get(count..).ok_or(io::ErrorKind::InvalidData)?;
                 continue;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -221,7 +239,9 @@ mod tests {
         struct Bounded(Vec<u8>);
         impl Write for Bounded {
             fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                assert!(bytes.len() <= CHUNK);
+                if bytes.len() > CHUNK {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
                 std::str::from_utf8(bytes).unwrap();
                 self.0.extend_from_slice(bytes);
                 Ok(bytes.len())
@@ -277,7 +297,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "output limit");
-        assert_eq!(output.output, [] as [u8; 0]);
+        assert_eq!(output.output, <[u8; 0]>::default());
         output.remaining = CHUNK + 1;
         assert!(
             write_span(

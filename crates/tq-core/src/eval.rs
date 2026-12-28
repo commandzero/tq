@@ -63,6 +63,43 @@ fn evaluation_interrupted(stop: &AtomicBool, cancellation: Option<&AtomicBool>) 
     stop.load(Ordering::Relaxed) || cancellation.is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Only entered frames recurse. Their depth is strictly below the VM call-stack limit."
+)]
+fn child_depth(depth: usize) -> usize {
+    depth + 1
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The current cursor identifies an element of an allocated non-ZST slice."
+)]
+fn following_index(index: usize) -> usize {
+    index + 1
+}
+
+fn advance_combination<T: AsRef<[Value]>>(
+    dimensions: &[T],
+    indices: &mut [usize],
+    current: &mut [Value],
+) -> bool {
+    for ((dimension, index), item) in dimensions.iter().zip(indices).zip(current).rev() {
+        let dimension = dimension.as_ref();
+        *index = following_index(*index);
+        if let Some(value) = dimension.get(*index) {
+            *item = value.clone();
+            return true;
+        }
+        *index = 0;
+        let Some(first) = dimension.first() else {
+            return false;
+        };
+        *item = first.clone();
+    }
+    false
+}
+
 fn charge_managed_step(
     observations: &mut VmObservations,
     limits: VmLimits,
@@ -75,7 +112,7 @@ fn charge_managed_step(
     if observations.steps >= limits.steps {
         return Err(resource("vm-steps"));
     }
-    observations.steps += 1;
+    observations.record_step();
     Ok(())
 }
 
@@ -121,7 +158,7 @@ pub(crate) fn evaluate_stream(
     evaluator.emit_node(bytecode.root(), input, variables, 0, &mut |result| {
         let mut observations = evaluator.observations.get();
         if result.is_ok() {
-            observations.results += 1;
+            observations.record_result();
             evaluator.observations.set(observations);
         }
         emit(result, observations)
@@ -165,10 +202,7 @@ fn catch_value(error: &VmError) -> Value {
         }
         VmError::Break { .. } => {
             let mut sentinel = Object::new();
-            sentinel.insert(
-                Arc::from("__jq"),
-                Value::Number(Number::parse("0").expect("zero is a valid number")),
-            );
+            sentinel.insert(Arc::from("__jq"), Value::Number(Number::from_usize(0)));
             Value::object(sentinel)
         }
         _ => Value::string(error.to_string()),
@@ -264,6 +298,14 @@ fn ambient_value(
                 "{operation} metadata is unavailable for this input mode"
             ))
         })
+}
+
+#[allow(
+    clippy::expect_used,
+    reason = "A u64 source line number is an exact decimal literal of at most twenty digits."
+)]
+fn line_number_value(line: u64) -> Value {
+    Value::Number(Number::parse(&line.to_string()).expect("exact source line number"))
 }
 
 fn input_context_value(

@@ -441,7 +441,7 @@ impl RuntimeSpool {
         }
         self.check_cancelled()?;
         let record_start = self.retained_bytes;
-        let payload_start = record_start.saturating_add(RECORD_HEADER_BYTES as u64);
+        let payload_start = record_start.saturating_add(crate::byte_count(RECORD_HEADER_BYTES));
         match self.push_item_inner(item, record_start, payload_start) {
             Ok(decoded_requirement) => {
                 self.maximum_decoded_requirement =
@@ -792,11 +792,11 @@ fn encode_value(
     spool.check_cancelled()?;
     match value {
         Value::Null => {
-            budget.charge(std::mem::size_of::<Value>() as u64)?;
+            budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
             spool.append_piece(&[NULL_TAG], record_start, payload_start)
         }
         Value::Bool(value) => {
-            budget.charge(std::mem::size_of::<Value>() as u64)?;
+            budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
             spool.append_piece(&[BOOL_TAG, u8::from(*value)], record_start, payload_start)
         }
         Value::Number(number) => {
@@ -805,11 +805,11 @@ fn encode_value(
                     return Err(RuntimeSpoolError::TokenLimit);
                 }
                 budget.charge(u64::try_from(literal.len()).unwrap_or(u64::MAX))?;
-                budget.charge(std::mem::size_of::<Value>() as u64)?;
+                budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
                 spool.append_piece(&[FINITE_NUMBER_TAG], record_start, payload_start)?;
                 write_len_prefixed(spool, literal.as_bytes(), record_start, payload_start)
             } else {
-                budget.charge(std::mem::size_of::<Value>() as u64)?;
+                budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
                 spool.append_piece(&[RUNTIME_NUMBER_TAG], record_start, payload_start)?;
                 spool.append_piece(
                     &number.as_f64().to_bits().to_le_bytes(),
@@ -823,7 +823,7 @@ fn encode_value(
                 return Err(RuntimeSpoolError::TokenLimit);
             }
             budget.charge(u64::try_from(value.len()).unwrap_or(u64::MAX))?;
-            budget.charge(std::mem::size_of::<Value>() as u64)?;
+            budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
             spool.append_piece(&[STRING_TAG], record_start, payload_start)?;
             write_len_prefixed(spool, value.as_bytes(), record_start, payload_start)
         }
@@ -855,7 +855,7 @@ fn encode_value(
             }
             budget.charge_count(
                 u64::try_from(values.len()).unwrap_or(u64::MAX),
-                std::mem::size_of::<Value>() * 2,
+                std::mem::size_of::<[Value; 2]>(),
             )?;
             spool.append_piece(&[OBJECT_TAG], record_start, payload_start)?;
             write_count(spool, values.len(), record_start, payload_start)?;
@@ -864,7 +864,7 @@ fn encode_value(
                     return Err(RuntimeSpoolError::TokenLimit);
                 }
                 budget.charge(u64::try_from(key.len()).unwrap_or(u64::MAX))?;
-                budget.charge(std::mem::size_of::<Value>() as u64)?;
+                budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
                 write_len_prefixed(spool, key.as_bytes(), record_start, payload_start)?;
                 encode_value(
                     spool,
@@ -908,25 +908,23 @@ fn write_varint(
     payload_start: u64,
 ) -> Result<(), RuntimeSpoolError> {
     let (bytes, length) = encode_varint(value);
-    spool.append_piece(&bytes[..length], record_start, payload_start)
+    spool.append_piece(bytes.split_at(length).0, record_start, payload_start)
 }
 
 fn encode_varint(mut value: u64) -> ([u8; MAX_VARINT_BYTES], usize) {
     let mut bytes = [0_u8; MAX_VARINT_BYTES];
-    let mut length = 0_usize;
-    loop {
-        debug_assert!(length < MAX_VARINT_BYTES);
-        let mut byte = (value & 0x7f) as u8;
+    for (length, slot) in (1..).zip(bytes.iter_mut()) {
+        let mut byte = value.to_le_bytes()[0] & 0x7f;
         value >>= 7;
         if value != 0 {
             byte |= 0x80;
         }
-        bytes[length] = byte;
-        length += 1;
+        *slot = byte;
         if value == 0 {
             return (bytes, length);
         }
     }
+    (bytes, MAX_VARINT_BYTES)
 }
 
 fn decode_record_at(
@@ -958,7 +956,7 @@ fn decode_record_at_current_position(
     let mut header = [0_u8; RECORD_HEADER_BYTES];
     source.read_exact_bounded(&mut header, cancellation)?;
     let payload_bytes = u64::from_le_bytes(header);
-    if payload_bytes < TAG_BYTES as u64 {
+    if payload_bytes < crate::byte_count(TAG_BYTES) {
         return Err(RuntimeSpoolError::Decode("record has no item tag"));
     }
     if payload_bytes > config.maximum_item_bytes {
@@ -1007,7 +1005,8 @@ impl Read for ReplaySource<'_> {
                 if length == 0 {
                     return Ok(0);
                 }
-                buffer[..length].copy_from_slice(&bytes[*offset..*offset + length]);
+                let source = bytes.split_at(*offset).1.split_at(length).0;
+                buffer.split_at_mut(length).0.copy_from_slice(source);
                 *offset = offset.saturating_add(length);
                 Ok(length)
             }
@@ -1052,7 +1051,11 @@ impl ReplaySource<'_> {
                 return Err(RuntimeSpoolError::Cancelled);
             }
             let end = offset.saturating_add(REPLAY_BUFFER_BYTES).min(buffer.len());
-            let read = self.read(&mut buffer[offset..end])?;
+            let read = self.read(
+                buffer
+                    .get_mut(offset..end)
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
+            )?;
             if read == 0 {
                 return Err(RuntimeSpoolError::Decode("truncated runtime record"));
             }
@@ -1086,7 +1089,11 @@ impl LimitedReader<'_, '_> {
                 return Err(RuntimeSpoolError::Cancelled);
             }
             let end = offset.saturating_add(REPLAY_BUFFER_BYTES).min(buffer.len());
-            let read = self.source.read(&mut buffer[offset..end])?;
+            let read = self.source.read(
+                buffer
+                    .get_mut(offset..end)
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
+            )?;
             if read == 0 {
                 return Err(RuntimeSpoolError::Decode("truncated runtime field"));
             }
@@ -1146,16 +1153,16 @@ fn decode_value(
     let tag = reader.read_u8()?;
     match tag {
         NULL_TAG => {
-            budget.charge(std::mem::size_of::<Value>() as u64)?;
+            budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
             Ok(Value::Null)
         }
         BOOL_TAG => match reader.read_u8()? {
             0 => {
-                budget.charge(std::mem::size_of::<Value>() as u64)?;
+                budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
                 Ok(Value::Bool(false))
             }
             1 => {
-                budget.charge(std::mem::size_of::<Value>() as u64)?;
+                budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
                 Ok(Value::Bool(true))
             }
             _ => Err(RuntimeSpoolError::Decode("invalid boolean payload")),
@@ -1163,13 +1170,13 @@ fn decode_value(
         FINITE_NUMBER_TAG => {
             let bytes = read_token(reader, config.maximum_token_bytes, budget)?;
             let literal = std::str::from_utf8(&bytes).map_err(|_| RuntimeSpoolError::Utf8)?;
-            budget.charge(std::mem::size_of::<Value>() as u64)?;
+            budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
             Ok(Value::Number(Number::parse(literal)?))
         }
         RUNTIME_NUMBER_TAG => {
             let mut bytes = [0_u8; 8];
             reader.read_exact(&mut bytes)?;
-            budget.charge(std::mem::size_of::<Value>() as u64)?;
+            budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
             Ok(Value::Number(Number::from_runtime_f64(f64::from_bits(
                 u64::from_le_bytes(bytes),
             ))))
@@ -1177,7 +1184,7 @@ fn decode_value(
         STRING_TAG => {
             let bytes = read_token(reader, config.maximum_token_bytes, budget)?;
             let value = String::from_utf8(bytes).map_err(|_| RuntimeSpoolError::Utf8)?;
-            budget.charge(std::mem::size_of::<Value>() as u64)?;
+            budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
             Ok(Value::string(value))
         }
         ARRAY_TAG => {
@@ -1207,7 +1214,7 @@ fn decode_value(
             let count = usize::try_from(count)
                 .map_err(|_| RuntimeSpoolError::Decode("object count exceeds memory"))?;
             let count_u64 = u64::try_from(count).unwrap_or(u64::MAX);
-            budget.charge_count(count_u64, std::mem::size_of::<Value>() * 2)?;
+            budget.charge_count(count_u64, std::mem::size_of::<[Value; 2]>())?;
             let mut values = Object::new();
             values
                 .try_reserve(count)
@@ -1215,7 +1222,7 @@ fn decode_value(
             for _ in 0..count {
                 let key = read_token(reader, config.maximum_token_bytes, budget)?;
                 let key = String::from_utf8(key).map_err(|_| RuntimeSpoolError::Utf8)?;
-                budget.charge(std::mem::size_of::<Value>() as u64)?;
+                budget.charge(crate::byte_count(std::mem::size_of::<Value>()))?;
                 values.insert(
                     key.into(),
                     decode_value(reader, config, depth.saturating_add(1), budget)?,
@@ -1267,7 +1274,13 @@ fn read_varint(reader: &mut LimitedReader<'_, '_>) -> Result<u64, RuntimeSpoolEr
         if index == MAX_VARINT_BYTES - 1 && (byte & 0x80 != 0 || payload > 1) {
             return Err(RuntimeSpoolError::Decode("runtime varint overflows u64"));
         }
-        value |= payload << (index * 7);
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "A u64 varint has at most ten groups, so the shift count is at most 63."
+        )]
+        {
+            value |= payload << (index * 7);
+        }
         if byte & 0x80 == 0 {
             if index != 0 && payload == 0 {
                 return Err(RuntimeSpoolError::Decode("runtime varint is not canonical"));
@@ -1340,7 +1353,8 @@ mod tests {
             u64::MAX,
         ] {
             let (bytes, length) = encode_varint(value);
-            let decoded = decode_varint_bytes(&bytes[..length], length as u64).unwrap();
+            let decoded =
+                decode_varint_bytes(bytes.split_at(length).0, crate::byte_count(length)).unwrap();
             assert_eq!(decoded, value);
             assert!(length <= super::MAX_VARINT_BYTES);
         }
@@ -1384,7 +1398,7 @@ mod tests {
         };
         let mut reader = LimitedReader {
             source: &mut source,
-            remaining: bytes.len() as u64,
+            remaining: crate::byte_count(bytes.len()),
             consumed: 0,
             cancellation: Some(&cancellation),
         };
@@ -1426,7 +1440,7 @@ mod tests {
         };
         let mut reader = LimitedReader {
             source: &mut source,
-            remaining: bytes.len() as u64,
+            remaining: crate::byte_count(bytes.len()),
             consumed: 0,
             cancellation: None,
         };
@@ -1466,12 +1480,12 @@ mod tests {
     fn compact_count_checks_record_remaining_before_container_reserve() {
         let (bytes, length) = encode_varint(u64::MAX);
         let mut source = ReplaySource::Memory {
-            bytes: &bytes[..length],
+            bytes: bytes.split_at(length).0,
             offset: 0,
         };
         let mut reader = LimitedReader {
             source: &mut source,
-            remaining: length as u64,
+            remaining: crate::byte_count(length),
             consumed: 0,
             cancellation: None,
         };

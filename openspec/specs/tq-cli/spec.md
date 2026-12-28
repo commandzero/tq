@@ -137,6 +137,40 @@ When `--input-format` is absent, tq SHALL select `.jsonl` and `.ndjson` file pat
 - **WHEN** automatic detection commits to a parser and that parser encounters a later non-recoverable syntax error
 - **THEN** tq reports that format's parse error and does not reinterpret the source with another parser
 
+### Requirement: Safe root array detection
+Automatic detection SHALL require an opening `[` for a root counted TOON array and handle other lines containing `]` without panicking.
+
+#### Scenario: Unicode key with an empty array
+- **WHEN** `tq -c '.'` reads `é: []`
+- **THEN** it exits successfully and emits `{"é":[]}` just as explicit TOON does
+
+#### Scenario: Lone closing bracket
+- **WHEN** `tq -c '.'` reads `]` with or without `-x`
+- **THEN** it exits successfully and emits the JSON string `"]"`
+
+#### Scenario: Array formats retain their precedence
+- **WHEN** automatic detection reads `[1,2]` or `[2]: 1,2`
+- **THEN** it selects JSON for the former and TOON for the latter, yielding `[1,2]` in both cases
+
+### Requirement: Whitespace-prefixed JSON scalars
+Automatic probing SHALL select JSON for a complete JSON null, boolean or number prefixed by JSON whitespace, including space, tab or CR, when the probe observes EOF or a final LF within its lookahead. Explicit input formats SHALL retain their own parsing rules.
+
+#### Scenario: A valid scalar reaches the filter once
+- **WHEN** a prefixed scalar is read with automatic detection or explicit JSON, including with `-x`
+- **THEN** `-c type` emits exactly one JSON type name matching the value
+
+#### Scenario: TOON retains native syntax and whitespace
+- **WHEN** probing a TOON mapping or a TOON string containing Unicode whitespace around a scalar-like token
+- **THEN** tq preserves the mapping or the complete string
+
+#### Scenario: Lookahead ends inside a TOON key
+- **WHEN** the lookahead limit falls immediately after a CR and the characters `null` in a longer TOON key
+- **THEN** tq retains TOON detection without reading past the limit to decide
+
+#### Scenario: Rejected input passes through
+- **WHEN** `-x` receives rejected input resembling a prefixed scalar
+- **THEN** tq returns the original bytes unchanged
+
 ### Requirement: Structured and raw output modes
 Structured TOON output SHALL emit zero or more canonical values, each followed
 by LF, without RS by default. Explicit `--output-format toon-seq` SHALL select

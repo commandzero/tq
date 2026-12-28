@@ -79,27 +79,18 @@ impl Object {
             return Ok(());
         }
 
-        if matches!(&self.storage, ObjectStorage::Small(_)) {
-            let mut large = IndexMap::new();
-            large.try_reserve(needed).map_err(|_| ObjectReserveError)?;
-            let ObjectStorage::Small(values) =
-                std::mem::replace(&mut self.storage, ObjectStorage::Large(large))
-            else {
-                unreachable!("small object selected above")
-            };
-            let ObjectStorage::Large(large) = &mut self.storage else {
-                unreachable!("object was promoted")
-            };
-            large.extend(values);
-            return Ok(());
+        match &mut self.storage {
+            ObjectStorage::Small(values) => {
+                let mut large = IndexMap::new();
+                large.try_reserve(needed).map_err(|_| ObjectReserveError)?;
+                large.extend(std::mem::take(values));
+                self.storage = ObjectStorage::Large(large);
+                Ok(())
+            }
+            ObjectStorage::Large(values) => values
+                .try_reserve(additional)
+                .map_err(|_| ObjectReserveError),
         }
-
-        let ObjectStorage::Large(values) = &mut self.storage else {
-            unreachable!("large object selected above")
-        };
-        values
-            .try_reserve(additional)
-            .map_err(|_| ObjectReserveError)
     }
 
     /// Returns the number of members.
@@ -152,20 +143,7 @@ impl Object {
     /// edited before the retention decision.
     pub fn retain(&mut self, mut keep: impl FnMut(&Arc<str>, &mut Value) -> bool) {
         match &mut self.storage {
-            ObjectStorage::Small(values) => {
-                let mut index = 0;
-                while index < values.len() {
-                    let retained = {
-                        let (key, value) = &mut values[index];
-                        keep(key, value)
-                    };
-                    if retained {
-                        index += 1;
-                    } else {
-                        values.remove(index);
-                    }
-                }
-            }
+            ObjectStorage::Small(values) => values.retain(|(key, value)| keep(key, value)),
             ObjectStorage::Large(values) => values.retain(|key, value| keep(key, value)),
         }
     }
@@ -182,32 +160,25 @@ impl Object {
 
     /// Inserts a member, retaining the first encounter position on replacement.
     pub fn insert(&mut self, key: Arc<str>, value: Value) -> Option<Value> {
-        if let ObjectStorage::Small(values) = &mut self.storage {
-            if let Some((_, current)) = values.iter_mut().find(|(candidate, _)| candidate == &key) {
-                return Some(std::mem::replace(current, value));
+        match &mut self.storage {
+            ObjectStorage::Small(values) => {
+                if let Some((_, current)) =
+                    values.iter_mut().find(|(candidate, _)| candidate == &key)
+                {
+                    return Some(std::mem::replace(current, value));
+                }
+                if values.len() < INLINE_OBJECT_CAPACITY {
+                    values.push((key, value));
+                    return None;
+                }
+                let mut large = IndexMap::with_capacity(INLINE_OBJECT_CAPACITY + 1);
+                large.extend(std::mem::take(values));
+                let old = large.insert(key, value);
+                self.storage = ObjectStorage::Large(large);
+                old
             }
-            if values.len() < INLINE_OBJECT_CAPACITY {
-                values.push((key, value));
-                return None;
-            }
+            ObjectStorage::Large(values) => values.insert(key, value),
         }
-
-        if matches!(self.storage, ObjectStorage::Small(_)) {
-            let ObjectStorage::Small(values) = std::mem::replace(
-                &mut self.storage,
-                ObjectStorage::Large(IndexMap::with_capacity(INLINE_OBJECT_CAPACITY + 1)),
-            ) else {
-                unreachable!("small object selected above")
-            };
-            let ObjectStorage::Large(large) = &mut self.storage else {
-                unreachable!("object was promoted")
-            };
-            large.extend(values);
-        }
-        let ObjectStorage::Large(values) = &mut self.storage else {
-            unreachable!("full small object was promoted")
-        };
-        values.insert(key, value)
     }
 
     /// Returns the member at its encounter-order index.
@@ -287,6 +258,10 @@ where
     type Output = Value;
 
     fn index(&self, key: &Q) -> &Self::Output {
+        #[allow(
+            clippy::expect_used,
+            reason = "The Index implementation intentionally panics for absent keys. Use get for fallible lookup."
+        )]
         self.get(key).expect("object key is absent")
     }
 }

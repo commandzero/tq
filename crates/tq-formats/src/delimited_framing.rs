@@ -64,7 +64,7 @@ impl<R: BufRead> DelimitedFramer<R> {
         let mut field = Vec::new();
         let mut state = FieldState::Start;
         let mut quoted = false;
-        let mut row_bytes = 0;
+        let mut row_bytes = 0_usize;
         loop {
             let Some(&byte) = self.reader.fill_buf()?.first() else {
                 if matches!(state, FieldState::Quoted) {
@@ -80,7 +80,9 @@ impl<R: BufRead> DelimitedFramer<R> {
                 }));
             };
             self.reader.consume(1);
-            row_bytes += 1;
+            row_bytes = row_bytes
+                .checked_add(1)
+                .ok_or(DelimitedError::Resource("row-bytes"))?;
             if row_bytes > self.maximum_row_bytes {
                 return Err(DelimitedError::Resource("row-bytes"));
             }
@@ -107,7 +109,9 @@ impl<R: BufRead> DelimitedFramer<R> {
             } else if byte == b'\n' || byte == b'\r' {
                 if byte == b'\r' && self.reader.fill_buf()?.first() == Some(&b'\n') {
                     self.reader.consume(1);
-                    row_bytes += 1;
+                    row_bytes = row_bytes
+                        .checked_add(1)
+                        .ok_or(DelimitedError::Resource("row-bytes"))?;
                     if row_bytes > self.maximum_row_bytes {
                         return Err(DelimitedError::Resource("row-bytes"));
                     }
@@ -197,7 +201,8 @@ mod tests {
         for &delimiter in b",\t" {
             let bytes = format!(
                 "a{}b\r\n\"one\ntwo\"{}\"a\"\"b\"\n",
-                delimiter as char, delimiter as char
+                char::from(delimiter),
+                char::from(delimiter)
             );
             for capacity in 1..=16 {
                 let mut scanner = DelimitedFramer::new(

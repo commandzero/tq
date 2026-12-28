@@ -581,14 +581,18 @@ where
     }
 
     const fn start_span(&self, position: JsonPosition) -> Span {
-        Span::new(self.source, position.offset as u64, position.offset as u64)
+        Span::new(
+            self.source,
+            crate::count_u64(position.offset),
+            crate::count_u64(position.offset),
+        )
     }
 
     const fn end_span(&self, position: JsonPosition) -> Span {
         Span::new(
             self.source,
-            position.offset.saturating_sub(1) as u64,
-            position.offset as u64,
+            crate::count_u64(position.offset.saturating_sub(1)),
+            crate::count_u64(position.offset),
         )
     }
 }
@@ -681,7 +685,7 @@ mod tests {
         }
 
         fn consume_null(&mut self, _span: tq_core::Span) -> Result<(), String> {
-            self.nulls += 1;
+            self.nulls = self.nulls.checked_add(1).ok_or("null count overflow")?;
             Ok(())
         }
 

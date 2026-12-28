@@ -134,62 +134,68 @@ pub(super) fn write_explain(
         }
         ExplainFormat::Json => {
             let mut report = analyzed.explain_json();
-            report["execution"] = serde_json::json!({
-                "plan": plan.to_string(),
-            "input_projection": if options.stream { "jq-stream" } else { "documents" },
-                "input_detection": detection,
-                "retained_working_set": retained,
-                "blocking": capabilities.blocking,
-                "spool_policy": spool_policy,
-                "preparation_policy": if staged_toon_stream {
-                    "when selected input is non-strict TOON, stage each complete document to resolve last-write-wins before EventProjector; other inputs use their selected stream route"
-                } else if plan == PlanKind::Transcode {
-                    "stage whole object/array candidates and recursive schemas; spill as required by preparation-memory budget"
-                } else {
-                    "not used by this plan"
-                },
-                "proof": if plan == PlanKind::Transcode {
-                    serde_json::to_value(analysis.transcode_proof)?
-                } else {
-                    serde_json::to_value(&analysis.stream_proof)?
-                },
-                "stream_rejection": analysis.stream_rejection,
-                "hybrid_proof": analysis.hybrid_proof,
-                "parallel_selected_decode": {
-                    "eligible": parallel_selected_decode_explain(options, analysis).0,
-                    "reason": parallel_selected_decode_explain(options, analysis).1,
-                    "worker_count": parallel_worker_count(),
-                },
-                "optimizer_rewrites": analysis.optimizer_rewrites,
-                "transcode_rejection": analysis.transcode_rejection,
-                "identity_proof": analysis.transcode_proof.map(|_| "semantic-identity"),
-                "duplicate_policy": analysis.transcode_proof.map(|proof| proof.duplicate_policy),
-                "commitment_mode": analysis.transcode_proof.map(|proof| proof.commitment),
-                "high_water": {
-                    "available_in_report": true
-                },
-                "limits": {
-                    "input_bytes": options.limits.input_bytes,
-                    "depth": options.limits.depth,
-                    "token_bytes": options.limits.token_bytes,
-                    "line_bytes": options.limits.line_bytes,
-            "frame_bytes": options.limits.frame_bytes,
-            "fields": options.limits.fields,
-                    "lookahead_bytes": options.limits.lookahead_bytes,
-                    "vm_steps": options.limits.vm_steps,
-                    "results": options.limits.results,
-                    "output_bytes": options.limits.output_bytes,
-                    "preparation_memory_bytes": options.limits.preparation_memory_bytes,
-                    "hybrid_batch_values": options.limits.hybrid_batch_values,
-                    "hybrid_in_flight_batches": options.limits.hybrid_in_flight_batches,
-                    "hybrid_in_flight_bytes": options.limits.hybrid_in_flight_bytes,
-                    "decode_batch_values": options.limits.decode_batch_values,
-                    "decode_batch_bytes": options.limits.decode_batch_bytes,
-                    "decode_in_flight_batches": options.limits.decode_in_flight_batches,
-                    "decode_in_flight_bytes": options.limits.decode_in_flight_bytes,
-                    "spool_bytes": options.limits.spool_bytes,
-                }
-            });
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "explain_json constructs a JSON object and string-key assignment inserts the execution field."
+            )]
+            {
+                report["execution"] = serde_json::json!({
+                    "plan": plan.to_string(),
+                "input_projection": if options.stream { "jq-stream" } else { "documents" },
+                    "input_detection": detection,
+                    "retained_working_set": retained,
+                    "blocking": capabilities.blocking,
+                    "spool_policy": spool_policy,
+                    "preparation_policy": if staged_toon_stream {
+                        "when selected input is non-strict TOON, stage each complete document to resolve last-write-wins before EventProjector; other inputs use their selected stream route"
+                    } else if plan == PlanKind::Transcode {
+                        "stage whole object/array candidates and recursive schemas; spill as required by preparation-memory budget"
+                    } else {
+                        "not used by this plan"
+                    },
+                    "proof": if plan == PlanKind::Transcode {
+                        serde_json::to_value(analysis.transcode_proof)?
+                    } else {
+                        serde_json::to_value(&analysis.stream_proof)?
+                    },
+                    "stream_rejection": analysis.stream_rejection,
+                    "hybrid_proof": analysis.hybrid_proof,
+                    "parallel_selected_decode": {
+                        "eligible": parallel_selected_decode_explain(options, analysis).0,
+                        "reason": parallel_selected_decode_explain(options, analysis).1,
+                        "worker_count": parallel_worker_count(),
+                    },
+                    "optimizer_rewrites": analysis.optimizer_rewrites,
+                    "transcode_rejection": analysis.transcode_rejection,
+                    "identity_proof": analysis.transcode_proof.map(|_| "semantic-identity"),
+                    "duplicate_policy": analysis.transcode_proof.map(|proof| proof.duplicate_policy),
+                    "commitment_mode": analysis.transcode_proof.map(|proof| proof.commitment),
+                    "high_water": {
+                        "available_in_report": true
+                    },
+                    "limits": {
+                        "input_bytes": options.limits.input_bytes,
+                        "depth": options.limits.depth,
+                        "token_bytes": options.limits.token_bytes,
+                        "line_bytes": options.limits.line_bytes,
+                "frame_bytes": options.limits.frame_bytes,
+                "fields": options.limits.fields,
+                        "lookahead_bytes": options.limits.lookahead_bytes,
+                        "vm_steps": options.limits.vm_steps,
+                        "results": options.limits.results,
+                        "output_bytes": options.limits.output_bytes,
+                        "preparation_memory_bytes": options.limits.preparation_memory_bytes,
+                        "hybrid_batch_values": options.limits.hybrid_batch_values,
+                        "hybrid_in_flight_batches": options.limits.hybrid_in_flight_batches,
+                        "hybrid_in_flight_bytes": options.limits.hybrid_in_flight_bytes,
+                        "decode_batch_values": options.limits.decode_batch_values,
+                        "decode_batch_bytes": options.limits.decode_batch_bytes,
+                        "decode_in_flight_batches": options.limits.decode_in_flight_batches,
+                        "decode_in_flight_bytes": options.limits.decode_in_flight_bytes,
+                        "spool_bytes": options.limits.spool_bytes,
+                    }
+                });
+            }
             serde_json::to_writer_pretty(&mut *stderr, &report)?;
             stderr.write_all(b"\n")?;
         }
@@ -367,6 +373,10 @@ pub(super) fn write_transcode_report(
         observations,
         resource_outcome,
     } = execution;
+    #[allow(
+        clippy::expect_used,
+        reason = "Only analysis with a transcode proof selects this execution plan."
+    )]
     let proof = analysis
         .transcode_proof
         .expect("transcode report carries a selected proof");

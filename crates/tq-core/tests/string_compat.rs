@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public jq-compatible string behavior at the parser, resolver, and VM seam.
 
 use tq_core::{ResolveOptions, Value, Vm, VmError, VmLimits, analyze, parse, resolve};

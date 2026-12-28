@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Automatic JSON input must preserve jq's root boundaries before optimization.
 
 use std::{
@@ -69,7 +71,9 @@ fn process(arguments: &[&str], input: &[u8]) -> Observation {
 }
 
 fn wait_with_deadline(mut child: std::process::Child, timeout: Duration) -> std::process::Output {
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .expect("test timeout fits the monotonic clock");
     loop {
         if child.try_wait().expect("poll tq").is_some() {
             return child.wait_with_output().expect("collect tq output");
@@ -127,7 +131,7 @@ fn duplicate_object_keys_use_the_last_value_before_vm_evaluation() {
     let document = execute(&arguments, input, ExecutionOverride::Document);
 
     assert_eq!(document.status, Ok(ExitStatus::Success));
-    assert_eq!(document.stdout, [] as [u8; 0]);
+    assert_eq!(document.stdout, <[u8; 0]>::default());
     assert_eq!(automatic, document);
 }
 
@@ -281,7 +285,7 @@ fn automatic_json_preserves_scalar_and_array_root_type_errors() {
         let document = execute(&arguments, input, ExecutionOverride::Document);
 
         assert_eq!(document.status, Ok(ExitStatus::Runtime));
-        assert_eq!(document.stdout, [] as [u8; 0]);
+        assert_eq!(document.stdout, <[u8; 0]>::default());
         assert_eq!(automatic, document);
     }
 }
@@ -294,7 +298,7 @@ fn automatic_json_preserves_wrong_type_at_an_array_index_ancestor() {
     let document = execute(&arguments, input, ExecutionOverride::Document);
 
     assert_eq!(document.status, Ok(ExitStatus::Runtime));
-    assert_eq!(document.stdout, [] as [u8; 0]);
+    assert_eq!(document.stdout, <[u8; 0]>::default());
     assert_eq!(automatic, document);
 }
 
@@ -332,7 +336,7 @@ fn duplicate_ancestor_removes_selected_descendant_instead_of_reusing_old_value()
     let document = execute(&arguments, input, ExecutionOverride::Document);
 
     assert_eq!(document.status, Ok(ExitStatus::Runtime));
-    assert_eq!(document.stdout, [] as [u8; 0]);
+    assert_eq!(document.stdout, <[u8; 0]>::default());
     assert_eq!(automatic, document);
 }
 

@@ -247,10 +247,13 @@ impl TqContract {
         {
             return false;
         }
+        let [argument] = adapter.args.as_slice() else {
+            return false;
+        };
         match self {
-            Self::Version => matches!(adapter.args[0].as_str(), "--version" | "-V"),
-            Self::BuildConfiguration => adapter.args[0] == "--build-configuration",
-            Self::Help => matches!(adapter.args[0].as_str(), "--help" | "-h"),
+            Self::Version => matches!(argument.as_str(), "--version" | "-V"),
+            Self::BuildConfiguration => argument == "--build-configuration",
+            Self::Help => matches!(argument.as_str(), "--help" | "-h"),
         }
     }
 }
@@ -344,14 +347,14 @@ pub fn load_catalog(directory: &Path) -> Result<CompatibilityCatalog, CatalogErr
         } else {
             contents
         };
-        for (index, line) in records.split(|byte| *byte == b'\n').enumerate() {
+        for (number, line) in (1_usize..).zip(records.split(|byte| *byte == b'\n')) {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
             let case: CompatibilityCase =
                 serde_json::from_slice(line).map_err(|source| CatalogError::Json {
                     path: path.display().to_string(),
-                    line: index + 1,
+                    line: number,
                     source,
                 })?;
             if !case.has_valid_execution_mode() {
@@ -369,6 +372,10 @@ pub fn load_catalog(directory: &Path) -> Result<CompatibilityCatalog, CatalogErr
         .iter()
         .fold(String::with_capacity(64), |mut hex, byte| {
             use std::fmt::Write as _;
+            #[allow(
+                clippy::expect_used,
+                reason = "Hex formatting bytes into String is infallible."
+            )]
             write!(hex, "{byte:02x}").expect("write digest to string");
             hex
         });

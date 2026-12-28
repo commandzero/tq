@@ -15,7 +15,13 @@ impl EventConsumer for Consume {
 
     fn consume(&mut self, event: Event) -> Result<(), Self::Error> {
         black_box(event);
-        self.count += 1;
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Each sink processes a single benchmark fixture of at most 1024 rows, well below u64::MAX events."
+        )]
+        {
+            self.count += 1;
+        }
         Ok(())
     }
 }

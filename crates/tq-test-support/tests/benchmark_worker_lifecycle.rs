@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Failure-injection coverage for the isolated benchmark worker.
 //!
 //! The outer tests deliberately kill only their isolated coordinator or worker
@@ -202,6 +204,10 @@ fn helper_main() {
     // A coordinator that reaches this point only did so because the target or
     // worker exited without the injected failure. Keep the helper failing so
     // the parent cannot mistake a lost worker for a successful measurement.
+    #[allow(
+        clippy::exit,
+        reason = "The subprocess fixture must exit with exactly status 1 without returning to the test harness."
+    )]
     std::process::exit(1);
 }
 
@@ -237,7 +243,9 @@ fn target_helper() {
 }
 
 fn wait_for_pid(path: &Path) -> i32 {
-    let deadline = Instant::now() + HELPER_TIMEOUT;
+    let deadline = Instant::now()
+        .checked_add(HELPER_TIMEOUT)
+        .expect("test timeout fits the monotonic clock");
     loop {
         if let Ok(value) = fs::read_to_string(path)
             && let Ok(pid) = value.trim().parse::<i32>()
@@ -268,7 +276,9 @@ fn pid_is_alive(pid: i32) -> bool {
 }
 
 fn wait_until_gone(pid: i32) {
-    let deadline = Instant::now() + CLEANUP_TIMEOUT;
+    let deadline = Instant::now()
+        .checked_add(CLEANUP_TIMEOUT)
+        .expect("test timeout fits the monotonic clock");
     while pid_is_alive(pid) {
         assert!(
             Instant::now() < deadline,

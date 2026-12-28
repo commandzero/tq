@@ -108,7 +108,8 @@ fn restore_literals(value: &mut serde_json::Value) -> io::Result<()> {
             let bytes = (0..hex.len())
                 .step_by(2)
                 .map(|i| {
-                    hex.get(i..i + 2)
+                    i.checked_add(2)
+                        .and_then(|end| hex.get(i..end))
                         .ok_or_else(|| io::Error::other("odd hex length"))
                         .and_then(|s| u8::from_str_radix(s, 16).map_err(io::Error::other))
                 })

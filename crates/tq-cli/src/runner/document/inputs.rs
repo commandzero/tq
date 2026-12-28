@@ -81,6 +81,10 @@ fn proxy_slurp(
         }
         LoadedInputs::Documents(inputs) => {
             let cursor = InputCursor::from_input_values(vec![slurped_document(inputs)]);
+            #[allow(
+                clippy::expect_used,
+                reason = "The slurp cursor was constructed with exactly one array input."
+            )]
             let input = cursor.next_value()?.expect("slurp supplies one input");
             evaluate(StructuredInput::Value(input), Some(cursor))?;
         }
@@ -138,6 +142,10 @@ fn structured_slurp(
         let input = if options.null_input {
             Value::Null
         } else {
+            #[allow(
+                clippy::expect_used,
+                reason = "The slurp cursor was constructed with exactly one array input."
+            )]
             cursor.next_value()?.expect("slurp supplies one input")
         };
         evaluate(StructuredInput::Value(input), Some(cursor))?;

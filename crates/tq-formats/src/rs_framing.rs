@@ -72,12 +72,20 @@ impl<R: BufRead> RsFramer<R> {
     }
 
     fn consume(&mut self, count: usize) -> io::Result<()> {
-        for byte in &self.reader.fill_buf()?[..count] {
+        for byte in self
+            .reader
+            .fill_buf()?
+            .get(..count)
+            .ok_or(io::ErrorKind::UnexpectedEof)?
+        {
             if *byte == b'\n' {
-                self.line += 1;
+                self.line = self.line.checked_add(1).ok_or(io::ErrorKind::InvalidData)?;
                 self.column = 0;
             } else {
-                self.column += 1;
+                self.column = self
+                    .column
+                    .checked_add(1)
+                    .ok_or(io::ErrorKind::InvalidData)?;
             }
         }
         self.reader.consume(count);
@@ -118,7 +126,7 @@ impl<R: BufRead> RsFramer<R> {
                     continue;
                 }
             }
-            if self.reader.fill_buf()?[0] != 0x1e {
+            if self.reader.fill_buf()?.first() != Some(&0x1e) {
                 return Err(FormatError::Parse {
                     format: InputFormat::ToonSequence,
                     message: "record must begin with ASCII RS".to_owned(),
@@ -130,7 +138,7 @@ impl<R: BufRead> RsFramer<R> {
             self.next_index = self.next_index.saturating_add(1);
             if self.policy == RsPolicy::JsonRecovery {
                 let bytes = self.reader.fill_buf()?;
-                if bytes.is_empty() || bytes[0] == 0x1e {
+                if bytes.is_empty() || bytes.first() == Some(&0x1e) {
                     continue;
                 }
             }
@@ -178,9 +186,15 @@ impl<R: BufRead> Read for RsFramer<R> {
             ));
         }
         let length = boundary.min(output.len()).min(remaining);
-        output[..length].copy_from_slice(&bytes[..length]);
+        output
+            .split_at_mut(length)
+            .0
+            .copy_from_slice(bytes.split_at(length).0);
         self.consume(length)?;
-        self.consumed += length;
+        self.consumed = self
+            .consumed
+            .checked_add(length)
+            .ok_or(io::ErrorKind::InvalidData)?;
         Ok(length)
     }
 }

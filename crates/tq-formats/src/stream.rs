@@ -239,7 +239,7 @@ impl StreamSelection {
         if path.len() <= self.prefix.len() || !path.starts_with(&self.prefix) {
             return false;
         }
-        let item_relative = &path[self.prefix.len() + 1..];
+        let item_relative = path.split_at(self.prefix.len()).1.split_at(1).1;
         capture_paths
             .iter()
             .any(|capture_path| capture_path.starts_with(item_relative))
@@ -249,11 +249,11 @@ impl StreamSelection {
         if path.len() <= self.prefix.len() || !path.starts_with(&self.prefix) {
             return false;
         }
-        let relative = &path[self.prefix.len()..];
+        let relative = path.split_at(self.prefix.len()).1;
         if relative.len() == 1 {
             return true;
         }
-        let item_relative = &relative[1..];
+        let item_relative = relative.split_at(1).1;
         match &self.mode {
             SelectionMode::Complete => true,
             SelectionMode::Projection(projection) => {
@@ -313,7 +313,7 @@ impl StreamRecord {
         if self.raw || self.path.is_empty() {
             return self;
         }
-        let PathComponent::Index(local_index) = self.path[0] else {
+        let Some(&PathComponent::Index(local_index)) = self.path.first() else {
             return self;
         };
         let mut path = Vec::with_capacity(prefix.len().saturating_add(self.path.len()));
@@ -448,17 +448,18 @@ impl StreamContext {
         advance_context_position(
             &mut self.first_line,
             &mut self.first_column,
-            &self.bytes[..existing_drop],
+            self.bytes.split_at(existing_drop).0,
         );
         advance_context_position(
             &mut self.first_line,
             &mut self.first_column,
-            &input[..incoming_drop],
+            input.split_at(incoming_drop).0,
         );
         if existing_drop != 0 {
             self.bytes.drain(..existing_drop);
         }
-        self.bytes.extend_from_slice(&input[incoming_drop..]);
+        self.bytes
+            .extend_from_slice(input.split_at(incoming_drop).1);
     }
 }
 
@@ -492,7 +493,7 @@ impl<R: Read> Read for TrackingReader<R> {
                 .bytes
                 .lock()
                 .map_err(|_| io::Error::other("JSON stream context unavailable"))?;
-            bytes.append(&buffer[..count]);
+            bytes.append(buffer.split_at(count).0);
         }
         Ok(count)
     }
@@ -844,7 +845,7 @@ fn jq_stream_error_from_input(
         return format_separator_error(line_bytes, index, line, line_start_column, at_eof);
     }
     if detail.starts_with("expected JSON value") {
-        if line_bytes.get(index) == Some(&b'}') && line_bytes[..index].contains(&b':') {
+        if line_bytes.get(index) == Some(&b'}') && line_bytes.split_at(index).0.contains(&b':') {
             return format!("Missing value in key:value pair at line {line}, column {column}");
         }
         if line_bytes.get(index) == Some(&b']') {
@@ -853,7 +854,7 @@ fn jq_stream_error_from_input(
         if let Some((start, end)) = invalid_token_bounds(line_bytes, index) {
             return format!(
                 "{} at line {line}, column {}",
-                invalid_token_kind(&line_bytes[start..end]),
+                invalid_token_kind(line_bytes.split_at(end).0.split_at(start).1),
                 line_start_column.saturating_add(end)
             );
         }
@@ -865,7 +866,7 @@ fn jq_stream_error_from_input(
         if let Some((start, end)) = invalid_token_bounds(line_bytes, index) {
             return format!(
                 "{} at line {line}, column {}",
-                invalid_token_kind(&line_bytes[start..end]),
+                invalid_token_kind(line_bytes.split_at(end).0.split_at(start).1),
                 line_start_column.saturating_add(end)
             );
         }
@@ -953,7 +954,7 @@ fn source_line(source: &StreamContext, line: usize) -> Option<(&[u8], usize)> {
     if current == line {
         for (index, byte) in source.bytes.iter().enumerate() {
             if *byte == b'\n' {
-                return Some((&source.bytes[..=index], source.first_column));
+                return Some((source.bytes.get(..=index)?, source.first_column));
             }
         }
         return Some((&source.bytes, source.first_column));
@@ -961,23 +962,32 @@ fn source_line(source: &StreamContext, line: usize) -> Option<(&[u8], usize)> {
     for (index, byte) in source.bytes.iter().enumerate() {
         if *byte == b'\n' {
             if current == line {
-                return Some((&source.bytes[start..=index], 1));
+                return Some((source.bytes.get(start..=index)?, 1));
             }
             current = current.saturating_add(1);
             start = index.saturating_add(1);
         }
     }
-    (current == line).then_some((&source.bytes[start..], 1))
+    (current == line).then_some((source.bytes.get(start..)?, 1))
 }
 
 fn invalid_token_bounds(line: &[u8], error_index: usize) -> Option<(usize, usize)> {
     let mut start = error_index.min(line.len());
-    while start > 0 && !matches!(line[start - 1], b'[' | b'{' | b',' | b':' | b' ' | b'\t') {
-        start -= 1;
+    while let Some(previous) = start.checked_sub(1) {
+        if matches!(
+            line.get(previous),
+            Some(b'[' | b'{' | b',' | b':' | b' ' | b'\t')
+        ) {
+            break;
+        }
+        start = previous;
     }
     let mut end = error_index.min(line.len());
-    while end < line.len() && !matches!(line[end], b']' | b'}' | b',' | b' ' | b'\t' | b'\n') {
-        end += 1;
+    while let Some(&byte) = line.get(end) {
+        if matches!(byte, b']' | b'}' | b',' | b' ' | b'\t' | b'\n') {
+            break;
+        }
+        end = end.checked_add(1)?;
     }
     (start < end).then_some((start, end))
 }
@@ -1615,17 +1625,12 @@ where
     }
 
     fn finish_selection(&mut self) -> Result<(), String> {
-        if self.selection.is_some()
+        if let Some(selection) = &self.selection
             && !self.selection_observed
             && let Some(fallback_callback) = self.fallback.as_mut()
         {
             fallback_callback(SelectionFallback::Missing {
-                path: self
-                    .selection
-                    .as_ref()
-                    .expect("selection checked")
-                    .prefix
-                    .clone(),
+                path: selection.prefix.clone(),
             })?;
             self.selection_observed = true;
         }
@@ -1757,12 +1762,20 @@ mod tests {
     struct NoRead;
 
     impl Read for NoRead {
+        #[allow(
+            clippy::panic_in_result_fn,
+            reason = "Any read before admission must fail this test even if the caller swallows I/O errors."
+        )]
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
             panic!("non-strict TOON stream read input before admission")
         }
     }
 
     impl BufRead for NoRead {
+        #[allow(
+            clippy::panic_in_result_fn,
+            reason = "Any read before admission must fail this test even if the caller swallows I/O errors."
+        )]
         fn fill_buf(&mut self) -> io::Result<&[u8]> {
             panic!("non-strict TOON stream read input before admission")
         }
@@ -2590,7 +2603,7 @@ mod tests {
             result,
             Err(crate::FormatError::Resource("interrupted"))
         ));
-        assert_eq!(sink.begun, [] as [u64; 0]);
+        assert_eq!(sink.begun, <[u64; 0]>::default());
         assert_eq!(sink.aborted, 0);
     }
 
@@ -2840,7 +2853,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert_eq!(values, [] as [tq_core::Value; 0]);
+        assert_eq!(values, <[tq_core::Value; 0]>::default());
         assert!(error.contains("token-bytes"));
         assert!(error.contains("JSON input limit exceeded"));
     }

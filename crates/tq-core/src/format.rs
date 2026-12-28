@@ -64,14 +64,13 @@ impl BoundedWriter {
     }
 
     fn push(&mut self, value: &str) -> Result<(), VmError> {
-        let length = self
-            .output
+        self.output
             .len()
             .checked_add(value.len())
             .filter(|length| *length <= self.limit)
             .ok_or_else(resource)?;
         self.output
-            .try_reserve_exact(length - self.output.len())
+            .try_reserve_exact(value.len())
             .map_err(|_| resource())?;
         self.output.push_str(value);
         Ok(())
@@ -114,11 +113,13 @@ fn escape_html(input: &str, output_limit: usize) -> Result<String, VmError> {
             '"' => "&quot;",
             _ => continue,
         };
-        output.push(&input[copied..index])?;
+        output.push(input.split_at(index).0.split_at(copied).1)?;
         output.push(escaped)?;
-        copied = index + character.len_utf8();
+        copied = index
+            .checked_add(character.len_utf8())
+            .ok_or_else(resource)?;
     }
-    output.push(&input[copied..])?;
+    output.push(input.split_at(copied).1)?;
     Ok(output.finish())
 }
 
@@ -128,13 +129,25 @@ fn escape_uri(input: &str, output_limit: usize) -> Result<String, VmError> {
     for &byte in input.as_bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
             let character = [byte];
+            #[allow(
+                clippy::expect_used,
+                reason = "The guard admits only ASCII letters, digits and URI punctuation."
+            )]
             output.push(std::str::from_utf8(&character).expect("ASCII byte is valid UTF-8"))?;
         } else {
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "Each index is a four-bit nibble and HEX contains sixteen digits."
+            )]
             let encoded = [
                 b'%',
                 HEX[usize::from(byte >> 4)],
                 HEX[usize::from(byte & 0x0f)],
             ];
+            #[allow(
+                clippy::expect_used,
+                reason = "The percent sign and both hex digits are ASCII."
+            )]
             output.push(std::str::from_utf8(&encoded).expect("URI escape is valid ASCII"))?;
         }
     }
@@ -155,11 +168,11 @@ fn format_csv(value: &Value, output_limit: usize) -> Result<String, VmError> {
                 output.push("\"")?;
                 let mut copied = 0;
                 for (index, _) in value.match_indices('"') {
-                    output.push(&value[copied..index])?;
+                    output.push(value.split_at(index).0.split_at(copied).1)?;
                     output.push("\"\"")?;
-                    copied = index + 1;
+                    copied = index.checked_add(1).ok_or_else(resource)?;
                 }
-                output.push(&value[copied..])?;
+                output.push(value.split_at(copied).1)?;
                 output.push("\"")?;
             }
             Value::Null => {}
@@ -203,11 +216,13 @@ fn escape_tsv_string(output: &mut BoundedWriter, input: &str) -> Result<(), VmEr
             '\n' => "\\n",
             _ => continue,
         };
-        output.push(&input[copied..index])?;
+        output.push(input.split_at(index).0.split_at(copied).1)?;
         output.push(escaped)?;
-        copied = index + character.len_utf8();
+        copied = index
+            .checked_add(character.len_utf8())
+            .ok_or_else(resource)?;
     }
-    output.push(&input[copied..])
+    output.push(input.split_at(copied).1)
 }
 
 fn format_shell(value: &Value, output_limit: usize) -> Result<String, VmError> {
@@ -231,11 +246,11 @@ fn write_shell_scalar(output: &mut BoundedWriter, value: &Value) -> Result<(), V
             output.push("'")?;
             let mut copied = 0;
             for (index, _) in value.match_indices('\'') {
-                output.push(&value[copied..index])?;
+                output.push(value.split_at(index).0.split_at(copied).1)?;
                 output.push("'\\''")?;
-                copied = index + 1;
+                copied = index.checked_add(1).ok_or_else(resource)?;
             }
-            output.push(&value[copied..])?;
+            output.push(value.split_at(copied).1)?;
             output.push("'")
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => write_plain_scalar(output, value),
@@ -303,12 +318,16 @@ fn decoded_base64_length(input: &str) -> Result<usize, VmError> {
     if !bytes.len().is_multiple_of(4) {
         return Err(invalid_base64());
     }
-    let padding = usize::from(bytes.ends_with(b"=")) + usize::from(bytes.ends_with(b"=="));
-    let data_length = bytes.len() - padding;
-    if bytes[..data_length]
+    let (data, padding) = if let Some(data) = bytes.strip_suffix(b"==") {
+        (data, 2)
+    } else if let Some(data) = bytes.strip_suffix(b"=") {
+        (data, 1)
+    } else {
+        (bytes, 0)
+    };
+    if data
         .iter()
         .any(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'+' | b'/'))
-        || bytes[data_length..].iter().any(|byte| *byte != b'=')
     {
         return Err(invalid_base64());
     }
@@ -328,20 +347,16 @@ fn invalid_base64() -> VmError {
 
 fn write_jq_number(writer: &mut BoundedWriter, value: &Number) -> Result<(), VmError> {
     let literal = value.to_string();
-    let Some(exponent) = literal.find(['e', 'E']) else {
+    let Some((_, digits)) = literal.split_once(['e', 'E']) else {
         return writer.push(&literal);
     };
-    let sign = exponent + 1;
-    if literal
-        .as_bytes()
-        .get(sign)
-        .is_some_and(|byte| *byte == b'+' || *byte == b'-')
-    {
+    if digits.starts_with(['+', '-']) {
         return writer.push(&literal);
     }
-    writer.push(&literal[..sign])?;
+    let (prefix, _) = literal.split_at(literal.len().abs_diff(digits.len()));
+    writer.push(prefix)?;
     writer.push("+")?;
-    writer.push(&literal[sign..])
+    writer.push(digits)
 }
 
 enum JsonFrame<'a> {
@@ -378,8 +393,11 @@ pub(crate) fn bounded_json(value: &Value, output_limit: usize) -> Result<String,
                     if next > 0 {
                         writer.push(",")?;
                     }
-                    frames.push(JsonFrame::Array(values, next + 1));
-                    frames.push(JsonFrame::Value(&values[next]));
+                    frames.push(JsonFrame::Array(
+                        values,
+                        next.checked_add(1).ok_or_else(resource)?,
+                    ));
+                    frames.push(JsonFrame::Value(values.get(next).ok_or_else(resource)?));
                 }
             }
             JsonFrame::Object(values, next) => {
@@ -396,7 +414,10 @@ pub(crate) fn bounded_json(value: &Value, output_limit: usize) -> Result<String,
                     };
                     serde_json::to_writer(&mut writer, key.as_ref()).map_err(|_| resource())?;
                     writer.push(":")?;
-                    frames.push(JsonFrame::Object(values, next + 1));
+                    frames.push(JsonFrame::Object(
+                        values,
+                        next.checked_add(1).ok_or_else(resource)?,
+                    ));
                     frames.push(JsonFrame::Value(value));
                 }
             }
