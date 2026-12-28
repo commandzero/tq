@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Embedded VM admission tests for composed scalar and generator built-ins.
 
 use tq_core::{

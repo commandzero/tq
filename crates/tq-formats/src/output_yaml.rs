@@ -52,10 +52,26 @@ pub(crate) fn write_yaml_value(
                     || matches!(value, Value::Object(values) if !values.is_empty())
                 {
                     writer.write_all(b"\n")?;
-                    write_yaml_value(writer, value, indent + 2, ColorRole::Array, palette)?;
+                    write_yaml_value(
+                        writer,
+                        value,
+                        indent
+                            .checked_add(2)
+                            .ok_or(OutputError::Resource("indentation"))?,
+                        ColorRole::Array,
+                        palette,
+                    )?;
                 } else {
                     writer.write_all(b" ")?;
-                    write_yaml_value(writer, value, indent + 2, ColorRole::Array, palette)?;
+                    write_yaml_value(
+                        writer,
+                        value,
+                        indent
+                            .checked_add(2)
+                            .ok_or(OutputError::Resource("indentation"))?,
+                        ColorRole::Array,
+                        palette,
+                    )?;
                 }
             }
         }
@@ -71,10 +87,26 @@ pub(crate) fn write_yaml_value(
                     || matches!(value, Value::Object(values) if !values.is_empty())
                 {
                     writer.write_all(b"\n")?;
-                    write_yaml_value(writer, value, indent + 2, ColorRole::Object, palette)?;
+                    write_yaml_value(
+                        writer,
+                        value,
+                        indent
+                            .checked_add(2)
+                            .ok_or(OutputError::Resource("indentation"))?,
+                        ColorRole::Object,
+                        palette,
+                    )?;
                 } else {
                     writer.write_all(b" ")?;
-                    write_yaml_value(writer, value, indent + 2, ColorRole::Object, palette)?;
+                    write_yaml_value(
+                        writer,
+                        value,
+                        indent
+                            .checked_add(2)
+                            .ok_or(OutputError::Resource("indentation"))?,
+                        ColorRole::Object,
+                        palette,
+                    )?;
                 }
             }
         }
@@ -114,21 +146,16 @@ fn write_quoted_or_plain(
     content_role: ColorRole,
     palette: Option<&ColorPalette>,
 ) -> Result<(), OutputError> {
-    let quoted = encoded.len() >= 2
-        && ((encoded[0] == b'"' && encoded[encoded.len() - 1] == b'"')
-            || (encoded[0] == b'\'' && encoded[encoded.len() - 1] == b'\''));
-    if !quoted {
+    if let [first, content @ .., last] = encoded
+        && first == last
+        && matches!(first, b'\'' | b'"')
+    {
+        write_span_bounded(writer, palette, quote_role, std::slice::from_ref(first))?;
+        write_span_bounded(writer, palette, content_role, content)?;
+        write_span_bounded(writer, palette, quote_role, std::slice::from_ref(last))?;
+    } else {
         write_span_bounded(writer, palette, content_role, encoded)?;
-        return Ok(());
     }
-    write_span_bounded(writer, palette, quote_role, &encoded[..1])?;
-    write_span_bounded(
-        writer,
-        palette,
-        content_role,
-        &encoded[1..encoded.len() - 1],
-    )?;
-    write_span_bounded(writer, palette, quote_role, &encoded[encoded.len() - 1..])?;
     Ok(())
 }
 

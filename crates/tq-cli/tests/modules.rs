@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public process contracts for jq-compatible modules and data imports.
 
 use std::{

@@ -14,25 +14,27 @@ fn benchmarks(c: &mut criterion::Criterion) {
         for size in support::SIZES {
             let fixture = support::Fixture::new(shape, size);
             let mut check = events::Check::default();
-            Decoder::new(
-                Cursor::new(&fixture.toon),
-                SourceId::new(0),
-                DecoderConfig::default(),
-            )
-            .decode_into(&mut check)
-            .unwrap();
+            crate::support::verified(
+                Decoder::new(
+                    Cursor::new(&fixture.toon),
+                    SourceId::new(0),
+                    DecoderConfig::default(),
+                )
+                .decode_into(&mut check),
+            );
             assert_eq!(check.events, events::expected(&fixture.model));
-            group.throughput(Throughput::Bytes(fixture.toon.len() as u64));
+            group.throughput(Throughput::Bytes(support::count(fixture.toon.len())));
             group.bench_function(BenchmarkId::new(format!("toon/{shape}"), size), |b| {
                 b.iter(|| {
                     let mut sink = events::Consume::default();
-                    Decoder::new(
-                        Cursor::new(black_box(&fixture.toon)),
-                        SourceId::new(0),
-                        DecoderConfig::default(),
-                    )
-                    .decode_into(&mut sink)
-                    .unwrap();
+                    crate::support::verified(
+                        Decoder::new(
+                            Cursor::new(black_box(&fixture.toon)),
+                            SourceId::new(0),
+                            DecoderConfig::default(),
+                        )
+                        .decode_into(&mut sink),
+                    );
                     black_box(sink.count);
                 });
             });

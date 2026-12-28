@@ -348,8 +348,8 @@ fn tq_generate(
         if read == 0 {
             break;
         }
-        temporary.write_all(&buffer[..read])?;
-        hasher.update(&buffer[..read]);
+        temporary.write_all(buffer.split_at(read).0)?;
+        hasher.update(buffer.split_at(read).0);
         bytes =
             bytes
                 .checked_add(u64::try_from(read).map_err(|_| {
@@ -591,7 +591,7 @@ impl ValueDigestVisitor {
                 toon_headers: false,
                 allow_layout: false,
             })?;
-            hasher.update((key.text.len() as u64).to_be_bytes());
+            hasher.update((crate::byte_count(key.text.len())).to_be_bytes());
             hasher.update(key.text.as_bytes());
             hasher.update(value.digest);
             keys.insert(key.text);
@@ -646,7 +646,7 @@ impl ValueDigestVisitor {
             })?;
             retained = Self::retain_entry::<A::Error>(retained, &key, &value)?;
             keys.insert(Arc::clone(&key));
-            ordered.update((key.len() as u64).to_be_bytes());
+            ordered.update((crate::byte_count(key.len())).to_be_bytes());
             ordered.update(key.as_bytes());
             ordered.update(value.digest);
             entries.push((key, value));
@@ -711,13 +711,17 @@ impl ValueDigestVisitor {
         header.update(b"object\0");
         let mut schema_fields = schema_valid.then(|| Vec::with_capacity(entries.len()));
         for (key, value) in &sorted {
-            header.update((key.len() as u64).to_be_bytes());
+            header.update((crate::byte_count(key.len())).to_be_bytes());
             header.update(key.as_bytes());
             header.update(header_field_digest(value));
             if let Some(schema_fields) = &mut schema_fields {
                 let nested = match &value.shape {
                     ValueShape::Primitive => None,
                     ValueShape::Object(Some(schema)) => Some(Box::new(schema.clone())),
+                    #[allow(
+                        clippy::unreachable,
+                        reason = "schema_fields exists only after schema_valid excluded arrays and nonuniform objects."
+                    )]
                     ValueShape::Object(None) | ValueShape::Array => unreachable!(),
                 };
                 schema_fields.push(SchemaField {
@@ -729,6 +733,10 @@ impl ValueDigestVisitor {
         let header_digest = header.finalize().into();
         let object_schema = schema_fields.map(RowSchema);
         let keyed_digest = if toon_headers && allow_layout && entries.len() >= 2 {
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "The keyed digest requires at least two entries before selecting the first schema."
+            )]
             let first_schema = match &entries[0].1.shape {
                 ValueShape::Object(Some(schema)) => Some(schema),
                 _ => None,
@@ -743,7 +751,7 @@ impl ValueDigestVisitor {
                     let mut keyed = Sha256::new();
                     keyed.update(b"object\0");
                     for (key, value) in entries {
-                        keyed.update((key.len() as u64).to_be_bytes());
+                        keyed.update((crate::byte_count(key.len())).to_be_bytes());
                         keyed.update(key.as_bytes());
                         keyed.update(value.header_digest);
                     }
@@ -954,7 +962,7 @@ fn hash_scalar(tag: &[u8], value: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(tag);
     hasher.update([0]);
-    hasher.update((value.len() as u64).to_be_bytes());
+    hasher.update((crate::byte_count(value.len())).to_be_bytes());
     hasher.update(value);
     hasher.finalize().into()
 }
@@ -1325,21 +1333,20 @@ fn mark_numbers(value: &Value, numbers: &mut Vec<String>) -> Result<Value, Conve
 fn replace_number_markers(template: &str, numbers: &[String]) -> Result<String, ConversionError> {
     let mut output = String::with_capacity(template.len());
     let mut remaining = template;
-    while let Some(start) = remaining.find(NUMBER_MARKER_PREFIX) {
-        output.push_str(&remaining[..start]);
-        let marker = &remaining[start + NUMBER_MARKER_PREFIX.len()..];
-        let Some(end) = marker.find(NUMBER_MARKER_SUFFIX) else {
+    while let Some((before, marker)) = remaining.split_once(NUMBER_MARKER_PREFIX) {
+        output.push_str(before);
+        let Some((digits, after)) = marker.split_once(NUMBER_MARKER_SUFFIX) else {
             return Err(ConversionError::Toon(
                 "unterminated exact-number marker in TOON encoding".to_owned(),
             ));
         };
-        let index = marker[..end]
+        let index = digits
             .parse::<usize>()
             .map_err(|error| ConversionError::Toon(error.to_string()))?;
         output.push_str(numbers.get(index).ok_or_else(|| {
             ConversionError::Toon("unknown exact-number marker in TOON encoding".to_owned())
         })?);
-        remaining = &marker[end + NUMBER_MARKER_SUFFIX.len_utf8()..];
+        remaining = after;
     }
     output.push_str(remaining);
     Ok(output)
@@ -1516,7 +1523,7 @@ fn identify_existing(
         if read == 0 {
             break;
         }
-        hasher.update(&buffer[..read]);
+        hasher.update(buffer.split_at(read).0);
         bytes = bytes
             .checked_add(
                 u64::try_from(read)

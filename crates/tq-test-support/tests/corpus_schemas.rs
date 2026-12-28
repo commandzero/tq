@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Versioned corpus source and snapshot schema contract tests.
 
 use jsonschema::Validator;

@@ -46,7 +46,8 @@ fn main() -> ExitCode {
         return finish_run(run_internal());
     }
     let mut options = match options() {
-        Ok(options) => options,
+        Ok(Some(options)) => options,
+        Ok(None) => return ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("tq-stack-overflow: {error}");
             return ExitCode::from(2);
@@ -59,10 +60,7 @@ fn main() -> ExitCode {
                 env::temp_dir().join(format!(
                     "tq-stack-overflow-{}-{}.json",
                     std::process::id(),
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .expect("Unix epoch")
-                        .as_nanos(),
+                    jiff::Timestamp::now().as_nanosecond(),
                 ))
             },
             PathBuf::from,
@@ -262,7 +260,12 @@ fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         environment: collect_environment("release-benchmark"),
         corpus: Vec::with_capacity(scenarios.len()),
         tools: tools.values().cloned().collect(),
-        cases: Vec::with_capacity(scenarios.len() * 3),
+        cases: Vec::with_capacity(
+            scenarios
+                .len()
+                .checked_mul(3)
+                .ok_or("scenario count overflow")?,
+        ),
         comparability: Comparability::default(),
         regression_gate: RegressionGate::default(),
         final_status: BenchmarkFinalStatus::Incomplete,
@@ -351,7 +354,10 @@ fn render_saved_report(
     options: &Options,
     scenarios: &[report::ScenarioRecord],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let input = options.input.as_ref().expect("saved report input required");
+    let input = options
+        .input
+        .as_ref()
+        .ok_or("saved report input required")?;
     let source_bytes = fs::read(path_from_root(root, input))?;
     let mut saved = outputs::SavedReport::from_slice(&source_bytes)?;
     validate_report(&saved.benchmark, scenarios)?;
@@ -364,7 +370,10 @@ fn render_saved_report(
         saved.output_comparison = Some(captured);
         let enriched = outputs::attach_captures(
             &source_bytes,
-            saved.output_comparison.as_ref().expect("captured outputs"),
+            saved
+                .output_comparison
+                .as_ref()
+                .ok_or("missing captured outputs")?,
         )?;
         let output = options.output.clone().unwrap_or_else(|| {
             env::var_os("TQ_BENCHMARK_ARCHIVE_ROOT")
@@ -436,7 +445,7 @@ fn checkpoint_quick(
     report
         .execution
         .as_mut()
-        .expect("quick execution")
+        .ok_or_else(|| io::Error::other("missing quick execution metadata"))?
         .elapsed_seconds = started.elapsed().as_secs_f64();
     write_quick_json(path, &QuickCheckpoint { benchmark: report })
 }
@@ -463,7 +472,7 @@ fn finish_quick_setup(
     report
         .execution
         .as_mut()
-        .expect("quick execution")
+        .ok_or_else(|| io::Error::other("missing quick execution metadata"))?
         .interruptions
         .push(if deadline.expired() {
             "campaign work budget exhausted during preparation".to_owned()
@@ -486,6 +495,10 @@ fn run_quick(
     started: Instant,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut report = quick_report(started);
+    let planned = scenarios
+        .len()
+        .checked_mul(3)
+        .ok_or("scenario count overflow")?;
     let outcome = collect_quick_rows(root, scenarios, output, deadline, started, &mut report);
     if let Err(error) = &outcome {
         let message = if deadline.expired() {
@@ -498,11 +511,11 @@ fn run_quick(
         report
             .execution
             .as_mut()
-            .expect("quick execution")
+            .ok_or_else(|| io::Error::other("missing quick execution metadata"))?
             .interruptions
             .push(message);
     }
-    if outcome.is_ok() && !deadline.cancelled() && report.cases.len() == scenarios.len() * 3 {
+    if outcome.is_ok() && !deadline.cancelled() && report.cases.len() == planned {
         validate_report(&report, scenarios)?;
         if report.cases.iter().any(|row| {
             !matches!(
@@ -514,13 +527,20 @@ fn run_quick(
         } else {
             report.final_status = BenchmarkFinalStatus::Passed;
         }
-        report.execution.as_mut().expect("quick execution").complete = true;
+        report
+            .execution
+            .as_mut()
+            .ok_or_else(|| io::Error::other("missing quick execution metadata"))?
+            .complete = true;
     }
     populate_reference_ratios(&mut report.cases, &["jq-json"]);
     report.validate_authoritative_rss()?;
     if deadline.cancelled() || deadline.remaining().is_zero() {
         report.final_status = BenchmarkFinalStatus::Incomplete;
-        let execution = report.execution.as_mut().expect("quick execution");
+        let execution = report
+            .execution
+            .as_mut()
+            .ok_or_else(|| io::Error::other("missing quick execution metadata"))?;
         execution.complete = false;
         if execution.interruptions.is_empty() {
             execution
@@ -533,10 +553,18 @@ fn run_quick(
     } else {
         let status = report.final_status;
         report.final_status = BenchmarkFinalStatus::Incomplete;
-        report.execution.as_mut().expect("quick execution").complete = false;
+        report
+            .execution
+            .as_mut()
+            .ok_or_else(|| io::Error::other("missing quick execution metadata"))?
+            .complete = false;
         checkpoint_quick(output, &mut report, started)?;
         report.final_status = status;
-        report.execution.as_mut().expect("quick execution").complete = true;
+        report
+            .execution
+            .as_mut()
+            .ok_or_else(|| io::Error::other("missing quick execution metadata"))?
+            .complete = true;
     }
     let completion_stage = if report.final_status == BenchmarkFinalStatus::Incomplete {
         None
@@ -551,7 +579,7 @@ fn run_quick(
         SUITE,
         report.final_status,
         report.cases.len(),
-        scenarios.len() * 3
+        planned
     );
     println!("{}", report::render_quick_table(&report, scenarios));
     eprintln!("tq-stack-overflow: session report: {}", output.display());
@@ -646,7 +674,7 @@ fn collect_scenario_rows(
                 return Err("campaign work budget exhausted".into());
             }
             let adapter = adapter(tool);
-            let corpus_identity = report.corpus.last().expect("current corpus input");
+            let corpus_identity = report.corpus.last().ok_or("missing current corpus input")?;
             let row = if let Some(identity) = tools.get(&tool) {
                 let mut invocation = invocation(
                     &record.scenario.benchmark,
@@ -696,7 +724,7 @@ fn collect_scenario_rows(
     Ok(())
 }
 
-fn options() -> Result<Options, Box<dyn std::error::Error>> {
+fn options() -> Result<Option<Options>, Box<dyn std::error::Error>> {
     let mut command = Command::Run;
     let mut profile = DEFAULT_PROFILE;
     let mut profile_was_specified = false;
@@ -754,7 +782,7 @@ fn options() -> Result<Options, Box<dyn std::error::Error>> {
                 println!(
                     "Usage: tq-stack-overflow run [--profile quick|standard|extended] [--scenario-dir PATH] [--output PATH] [--report-dir DIR]\n       tq-stack-overflow render --input REPORT.json [--scenario-dir PATH] [--report-dir DIR]\n       tq-stack-overflow outputs --input REPORT.json --output ENRICHED.json [--report-dir DIR]\n\nThe default run profile is standard. Quick and standard keep inspectable session JSON in a temporary file by default; quick prints only a table to stdout. Only extended generates pages."
                 );
-                std::process::exit(0);
+                return Ok(None);
             }
             value => return Err(format!("unknown argument: {value}").into()),
         }
@@ -770,14 +798,14 @@ fn options() -> Result<Options, Box<dyn std::error::Error>> {
     if command == Command::Run && profile != Profile::Extended && report_dir.is_some() {
         return Err("--report-dir is only valid for extended runs or render/outputs".into());
     }
-    Ok(Options {
+    Ok(Some(Options {
         command,
         profile,
         scenario_dir,
         output,
         report_dir,
         input,
-    })
+    }))
 }
 
 fn path_from_root(root: &Path, path: &Path) -> PathBuf {
@@ -894,13 +922,7 @@ fn artifact_identity(path: &Path, bytes: &[u8]) -> ArtifactIdentity {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut output, byte| {
-            use std::fmt::Write as _;
-            write!(output, "{byte:02x}").expect("write digest");
-            output
-        })
+    tq_test_support::compatibility::encode_hex(&Sha256::digest(bytes))
 }
 
 fn tool_name(tool: BenchmarkTool) -> &'static str {

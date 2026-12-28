@@ -25,37 +25,33 @@ fn benchmarks(c: &mut criterion::Criterion) {
                         arguments.push("--compact-output");
                     }
                     arguments.push(support::QUERY);
-                    let command = parse_args(arguments).unwrap();
+                    let command = support::verified(parse_args(arguments));
                     let mut actual = Vec::new();
                     let mut errors = Vec::new();
                     assert_eq!(
-                        run_with_io(
+                        crate::support::verified(run_with_io(
                             command.clone(),
                             &mut Cursor::new(bytes),
                             &mut actual,
                             &mut errors
-                        )
-                        .unwrap(),
+                        )),
                         ExitStatus::Success
                     );
-                    assert_eq!(errors, [] as [u8; 0]);
+                    assert_eq!(errors, <[u8; 0]>::default());
                     assert_eq!(actual, support::Fixture::output(output));
-                    group.throughput(Throughput::Bytes(bytes.len() as u64));
+                    group.throughput(Throughput::Bytes(support::count(bytes.len())));
                     group.bench_function(
                         BenchmarkId::new(format!("{input}-to-{output}/{shape}"), size),
                         |b| {
                             b.iter(|| {
                                 let mut sink = support::ByteSink::default();
                                 let mut errors = support::ByteSink::default();
-                                black_box(
-                                    run_with_io(
-                                        black_box(command.clone()),
-                                        &mut Cursor::new(black_box(bytes)),
-                                        &mut sink,
-                                        &mut errors,
-                                    )
-                                    .unwrap(),
-                                );
+                                black_box(crate::support::verified(run_with_io(
+                                    black_box(command.clone()),
+                                    &mut Cursor::new(black_box(bytes)),
+                                    &mut sink,
+                                    &mut errors,
+                                )));
                                 black_box((
                                     sink.bytes,
                                     sink.checksum,

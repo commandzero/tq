@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public behavior tests for managed path selection and assignments.
 
 use tq_core::{ResolveOptions, Value, Vm, VmError, VmLimits, analyze, parse, resolve};

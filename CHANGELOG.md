@@ -7,6 +7,13 @@ Historical release entries retain their original ordering.
 
 ## [Unreleased]
 
+### Fixed
+
+- Accept unquoted jq keywords as keys in object constructors and destructuring patterns (#105).
+- Prevented automatic input detection from panicking on a Unicode key followed by an array or a lone `]` (#107).
+- Accept jq keywords as field names in paths such as `.label` and `.item.break` (#104).
+- Automatically detect and filter whitespace-prefixed JSON nulls, booleans and numbers without a final newline, including with `-x` (#106).
+
 ## [0.5.1] - 2026-11-05
 
 ### Changed

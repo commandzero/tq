@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! The compatibility identity contract follows the CLI's generated help.
 
 use std::process::Command;
@@ -13,7 +15,7 @@ fn current_help() -> Vec<u8> {
         .output()
         .expect("run tq --help");
     assert!(output.status.success());
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
     output.stdout
 }
 
@@ -38,6 +40,10 @@ fn without_once(bytes: &[u8], needle: &[u8]) -> Vec<u8> {
     without_once_after(bytes, &[], needle)
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Each matched window lies within the original byte slice, including its end offset."
+)]
 fn without_once_after(bytes: &[u8], anchor: &[u8], needle: &[u8]) -> Vec<u8> {
     let search_start = if anchor.is_empty() {
         0

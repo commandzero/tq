@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Slurp proxying preserves the complete ordered source set.
 
 use std::{fs, path::Path};
@@ -44,7 +46,7 @@ fn rejected_slurp_source_proxies_all_sources_in_both_orders() {
         let (status, output, error) = run_slurp(&files);
         assert_eq!(status, ExitStatus::Success);
         assert_eq!(output, expected);
-        assert_eq!(error, [] as [u8; 0]);
+        assert_eq!(error, <[u8; 0]>::default());
     }
 }
 
@@ -59,7 +61,7 @@ fn valid_slurp_sources_still_form_one_array() {
     let (status, output, error) = run_slurp(&[first.as_path(), second.as_path()]);
     assert_eq!(status, ExitStatus::Success);
     assert_eq!(output, b"[{\"id\":1},{\"id\":2}]\n");
-    assert_eq!(error, [] as [u8; 0]);
+    assert_eq!(error, <[u8; 0]>::default());
 }
 
 #[test]
@@ -79,7 +81,7 @@ fn slurp_proxy_does_not_turn_resource_failures_into_success() {
     let error = run_with_io(command, &mut input, &mut output, &mut Vec::new())
         .expect_err("source limit remains fatal under proxy");
     assert_eq!(error.status(), ExitStatus::Resource);
-    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(output, <[u8; 0]>::default());
 }
 
 #[test]

@@ -584,6 +584,10 @@ impl Vm {
         limits: VmLimits,
         variables: BTreeMap<Arc<str>, Value>,
     ) -> Self {
+        #[allow(
+            clippy::expect_used,
+            reason = "The public constructor documents this plan precondition and its panic contract."
+        )]
         Self::from_bytecode(
             plan.automatic_item_bytecode()
                 .expect("automatic item VM requires an automatic plan"),
@@ -606,6 +610,10 @@ impl Vm {
         limits: VmLimits,
         variables: BTreeMap<Arc<str>, Value>,
     ) -> Self {
+        #[allow(
+            clippy::expect_used,
+            reason = "The public constructor documents this plan precondition and its panic contract."
+        )]
         Self::from_bytecode(
             plan.automatic_base_bytecode()
                 .expect("automatic base VM requires an automatic plan"),
@@ -632,6 +640,10 @@ impl Vm {
         limits: VmLimits,
         variables: BTreeMap<Arc<str>, Value>,
     ) -> Self {
+        #[allow(
+            clippy::expect_used,
+            reason = "The public constructor documents this plan precondition and its panic contract."
+        )]
         Self::from_bytecode(
             plan.automatic_prefix_access_bytecode(component)
                 .expect("automatic prefix-access VM requires a valid automatic component"),
@@ -654,6 +666,10 @@ impl Vm {
         limits: VmLimits,
         variables: BTreeMap<Arc<str>, Value>,
     ) -> Self {
+        #[allow(
+            clippy::expect_used,
+            reason = "The public constructor documents this plan precondition and its panic contract."
+        )]
         Self::from_bytecode(
             plan.hybrid_suffix_bytecode()
                 .expect("hybrid suffix VM requires a hybrid plan"),
@@ -750,7 +766,7 @@ impl Vm {
         }
         if !self.tree_started {
             self.tree_started = true;
-            let root = self.bytecode.root() as usize;
+            let root = crate::operand_index(self.bytecode.root());
             match &self
                 .bytecode
                 .instructions()
@@ -762,20 +778,20 @@ impl Vm {
             {
                 Operation::Identity => {
                     self.done = true;
-                    self.observations.results += 1;
+                    self.observations.record_result();
                     return Ok(Some(self.input.clone()));
                 }
                 Operation::Literal(constant) => {
                     let value = self
                         .bytecode
                         .constants()
-                        .get(*constant as usize)
+                        .get(crate::operand_index(*constant))
                         .ok_or(VmError::InvalidProgram {
                             message: "constant missing after validation",
                         })?
                         .clone();
                     self.done = true;
-                    self.observations.results += 1;
+                    self.observations.record_result();
                     return Ok(Some(value));
                 }
                 Operation::Variable(name) => {
@@ -784,7 +800,7 @@ impl Vm {
                     })?;
                     let value = variable_value(&self.variables, name)?;
                     self.done = true;
-                    self.observations.results += 1;
+                    self.observations.record_result();
                     return Ok(Some(value));
                 }
                 Operation::Empty => {
@@ -816,7 +832,7 @@ impl Vm {
         let direct = self
             .bytecode
             .instructions()
-            .get(self.bytecode.root() as usize)
+            .get(crate::operand_index(self.bytecode.root()))
             .is_some_and(|instruction| {
                 matches!(
                     instruction.operation,
@@ -857,7 +873,7 @@ impl Vm {
             && self
                 .bytecode
                 .instructions()
-                .get(self.bytecode.root() as usize)
+                .get(crate::operand_index(self.bytecode.root()))
                 .is_some_and(|instruction| !super::bytecode::kernel(&instruction.operation));
         if uses_tree {
             self.tree_started = true;
@@ -1050,42 +1066,47 @@ impl Vm {
                 .operation
                 .clone();
             self.record_trace(&operation);
-            self.observations.steps += 1;
+            self.observations.record_step();
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "The PC was just resolved in an allocated instruction slice."
+            )]
+            let next_pc = self.pc + 1;
             match operation {
                 Operation::LoadInput => {
                     self.push_value(self.input.clone())?;
-                    self.pc += 1;
+                    self.pc = next_pc;
                 }
                 Operation::LoadConstant(constant) => {
                     let value = self
                         .bytecode
                         .constants()
-                        .get(constant as usize)
+                        .get(crate::operand_index(constant))
                         .ok_or(VmError::InvalidProgram {
                             message: "constant left validated pool",
                         })?
                         .clone();
                     self.push_value(value)?;
-                    self.pc += 1;
+                    self.pc = next_pc;
                 }
                 Operation::Duplicate => {
                     let value = self.values.last().ok_or(VmError::InvalidProgram {
                         message: "duplicate on empty value stack",
                     })?;
                     self.push_value(value.clone())?;
-                    self.pc += 1;
+                    self.pc = next_pc;
                 }
                 Operation::Pop => {
                     self.pop_value()?;
-                    self.pc += 1;
+                    self.pc = next_pc;
                 }
-                Operation::Jump(target) => self.pc = target as usize,
+                Operation::Jump(target) => self.pc = crate::operand_index(target),
                 Operation::Branch { truthy, falsey } => {
                     let condition = self.pop_value()?;
                     self.pc = if condition.is_truthy() {
-                        truthy as usize
+                        crate::operand_index(truthy)
                     } else {
-                        falsey as usize
+                        crate::operand_index(falsey)
                     };
                 }
                 Operation::Fork(target) => {
@@ -1093,7 +1114,7 @@ impl Vm {
                         return Err(self.resource("fork-stack"));
                     }
                     self.forks.push(ForkState {
-                        pc: target as usize,
+                        pc: crate::operand_index(target),
                         values: self.values.clone(),
                         calls: self.calls.clone(),
                         paths: self.paths.clone(),
@@ -1102,7 +1123,7 @@ impl Vm {
                         .observations
                         .fork_stack_high_water
                         .max(self.forks.len());
-                    self.pc += 1;
+                    self.pc = next_pc;
                 }
                 Operation::Backtrack => {
                     if !self.restore_fork() {
@@ -1115,7 +1136,7 @@ impl Vm {
                     if !self.restore_fork() {
                         self.done = true;
                     }
-                    self.observations.results += 1;
+                    self.observations.record_result();
                     return Ok(Some(result));
                 }
                 Operation::Raise(_) => {
@@ -1137,7 +1158,7 @@ impl Vm {
                         return Err(self.resource("call-stack"));
                     }
                     self.calls.push(CatchFrame {
-                        target: target as usize,
+                        target: crate::operand_index(target),
                         value_height: self.values.len(),
                         fork_height: self.forks.len(),
                     });
@@ -1145,13 +1166,13 @@ impl Vm {
                         .observations
                         .call_stack_high_water
                         .max(self.calls.len());
-                    self.pc += 1;
+                    self.pc = next_pc;
                 }
                 Operation::EndCatch => {
                     self.calls.pop().ok_or(VmError::InvalidProgram {
                         message: "end-catch without catch frame",
                     })?;
-                    self.pc += 1;
+                    self.pc = next_pc;
                 }
                 _ => {
                     self.done = true;
@@ -1227,6 +1248,28 @@ impl Drop for Vm {
     }
 }
 
+impl VmObservations {
+    pub(crate) fn record_step(&mut self) {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Each VM dispatch checks steps against its u64 budget before charging."
+        )]
+        {
+            self.steps += 1;
+        }
+    }
+
+    pub(crate) fn record_result(&mut self) {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "A result consumes a budgeted VM step or is the sole result of a direct root."
+        )]
+        {
+            self.results += 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{
@@ -1295,7 +1338,7 @@ mod tests {
         }
         drop_thread.join().unwrap();
 
-        assert_ne!(sink.drain(), [] as [u8; 0]);
+        assert_ne!(sink.drain(), [0_u8; 0]);
         assert!(effect_started, "effect worker did not start");
         assert!(
             stopped_before_cancel,
@@ -1342,7 +1385,7 @@ mod tests {
         evaluation_thread.join().unwrap();
         consumer_thread.join().unwrap();
 
-        assert_ne!(effects, [] as [u8; 0]);
+        assert_ne!(effects, [0_u8; 0]);
         assert_eq!(result, Ok(()));
     }
 

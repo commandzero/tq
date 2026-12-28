@@ -55,7 +55,10 @@ fn validated_source_populates_exact_manifest_identity() {
 
     let manifest = build_source_snapshot(input(source)).expect("source manifest");
     assert_eq!(manifest.state, SnapshotState::SourceValidated);
-    assert_eq!(manifest.artifacts.source_json.bytes, bytes.len() as u64);
+    assert_eq!(
+        manifest.artifacts.source_json.bytes,
+        u64::try_from(bytes.len()).unwrap()
+    );
     assert_eq!(manifest.document.root_type, "FeatureCollection");
     assert_eq!(manifest.document.logical_records, 2);
     assert_eq!(

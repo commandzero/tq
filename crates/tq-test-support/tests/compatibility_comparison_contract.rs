@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Regression coverage for manual comparison output contracts.
 
 #![cfg(unix)]
@@ -162,7 +164,7 @@ fn expected_color_annotation_preserves_raw_failure_and_counts() {
     );
     assert_ne!(
         row["differences"].as_array().unwrap().as_slice(),
-        &[] as &[serde_json::Value]
+        <[serde_json::Value; 0]>::default()
     );
     assert_eq!(report["summary"]["failures"], 1);
     assert_eq!(report["summary"]["exact_matches"], 0);

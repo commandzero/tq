@@ -172,13 +172,13 @@ pub fn capture(
         let environment = profile_environment(mode);
         let digest_captures = match mode {
             OutputMode::Structured => vec![
-                compact.as_ref().expect("compact capture"),
-                expanded.as_ref().expect("expanded capture"),
-                toon.as_ref().expect("TOON capture"),
+                compact.as_ref().ok_or("missing compact capture")?,
+                expanded.as_ref().ok_or("missing expanded capture")?,
+                toon.as_ref().ok_or("missing TOON capture")?,
             ],
             OutputMode::Raw | OutputMode::Color => scenario_captures
                 .as_ref()
-                .expect("per-tool captures")
+                .ok_or("missing per-tool captures")?
                 .values()
                 .collect(),
         };
@@ -520,7 +520,7 @@ fn contract_digest(
         "commands": commands,
         "environment": environment,
     });
-    super::sha256_hex(&serde_json::to_vec(&canonical).expect("provenance serializes"))
+    super::sha256_hex(canonical.to_string().as_bytes())
 }
 
 fn strict_json(bytes: &[u8]) -> Result<Vec<Value>, &'static str> {
@@ -643,31 +643,24 @@ fn color_eligible(case: &OutputCase) -> Result<(), String> {
 fn strip_sgr(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     let mut stripped = Vec::with_capacity(bytes.len());
     let mut saw_sgr = false;
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] != 0x1b {
-            stripped.push(bytes[index]);
-            index += 1;
+    let mut input = bytes.iter().copied();
+    while let Some(byte) = input.next() {
+        if byte != 0x1b {
+            stripped.push(byte);
             continue;
         }
-        if bytes.get(index + 1) != Some(&b'[') {
+        if input.next() != Some(b'[') {
             return Err("contains a non-SGR ANSI escape");
         }
-        let mut end = index + 2;
-        while let Some(byte) = bytes.get(end) {
-            if *byte == b'm' {
-                break;
+        loop {
+            match input.next() {
+                Some(b'm') => break,
+                Some(b'0'..=b'9' | b';') => {}
+                Some(_) => return Err("contains a malformed SGR escape"),
+                None => return Err("contains an unterminated SGR escape"),
             }
-            if !byte.is_ascii_digit() && *byte != b';' {
-                return Err("contains a malformed SGR escape");
-            }
-            end += 1;
-        }
-        if bytes.get(end) != Some(&b'm') {
-            return Err("contains an unterminated SGR escape");
         }
         saw_sgr = true;
-        index = end + 1;
     }
     saw_sgr
         .then_some(stripped)
@@ -688,6 +681,10 @@ pub fn render_case(campaign: Option<&OutputCampaign>, id: &str, tokenizers: &Tok
     let Some(campaign) = campaign else {
         return "\n\n### Output and tokens\n\nNot captured in this saved report. Run the `outputs` command to add output evidence.\n".into();
     };
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "Output validation proves that every rendered scenario has a capture in the campaign."
+    )]
     let case = &campaign.cases[id];
     let mut output = format!(
         "\n\n### Output and tokens\n\nCaptured separately from timed samples.\nOutput profile: `{}`.\n",
@@ -708,6 +705,62 @@ pub fn render_case(campaign: Option<&OutputCampaign>, id: &str, tokenizers: &Tok
             .collect::<Vec<_>>()
             .join("; ")
     );
+    write_captures(&mut output, case);
+    if case.output_mode != OutputMode::Structured {
+        match eligible(case) {
+            Ok(()) => output.push_str(
+                "\nToken comparison is not applicable to raw or color output profiles.\n",
+            ),
+            Err(reason) => {
+                let _ = writeln!(output, "\nOutput gate failed: {reason}.\n");
+            }
+        }
+        return output;
+    }
+    if let Err(reason) = eligible(case) {
+        let _ = writeln!(output, "\nToken comparison excluded: {reason}.\n");
+        return output;
+    }
+    #[allow(
+        clippy::expect_used,
+        reason = "The structured eligibility check above requires this capture."
+    )]
+    let compact = case.compact.as_ref().expect("validated compact capture");
+    #[allow(
+        clippy::expect_used,
+        reason = "The structured eligibility check above requires this capture."
+    )]
+    let expanded = case.expanded.as_ref().expect("validated expanded capture");
+    #[allow(
+        clippy::expect_used,
+        reason = "The structured eligibility check above requires this capture."
+    )]
+    let toon = case.toon.as_ref().expect("validated TOON capture");
+    output.push_str("\nCounts include complete stdout and its trailing newline. Diff is TOON minus JSON; negative values are savings.\n\n| Tokenizer | JSON layout | JSON tokens | TOON tokens | Diff | % |\n| --- | --- | ---: | ---: | ---: | ---: |\n");
+    for (name, tokenizer) in &tokenizers.0 {
+        let toon = token_count(tokenizer, &toon.stdout);
+        for (layout, capture) in [("Compact", compact), ("Expanded", expanded)] {
+            let json = token_count(tokenizer, &capture.stdout);
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "The difference of two u64 counts lies strictly within i128."
+            )]
+            let _ = writeln!(
+                output,
+                "| `{name}` | {layout} | {json} | {toon} | {:+} | {} |",
+                i128::from(toon) - i128::from(json),
+                percent(toon, json)
+            );
+        }
+    }
+    output
+}
+
+fn write_captures(output: &mut String, case: &OutputCase) {
+    #[allow(
+        clippy::expect_used,
+        reason = "Validation requires all three structured captures or the per-tool map for the selected output mode."
+    )]
     let rendered_captures = match case.output_mode {
         OutputMode::Structured => vec![
             (
@@ -747,50 +800,26 @@ pub fn render_case(campaign: Option<&OutputCampaign>, id: &str, tokenizers: &Tok
             capture_status(capture),
             display_command(&capture.command),
         );
-        write_stdout(&mut output, &capture.stdout);
+        write_stdout(output, &capture.stdout);
     }
-    if case.output_mode != OutputMode::Structured {
-        match eligible(case) {
-            Ok(()) => output.push_str(
-                "\nToken comparison is not applicable to raw or color output profiles.\n",
-            ),
-            Err(reason) => {
-                let _ = writeln!(output, "\nOutput gate failed: {reason}.\n");
-            }
-        }
-        return output;
-    }
-    if let Err(reason) = eligible(case) {
-        let _ = writeln!(output, "\nToken comparison excluded: {reason}.\n");
-        return output;
-    }
-    let compact = case.compact.as_ref().expect("validated compact capture");
-    let expanded = case.expanded.as_ref().expect("validated expanded capture");
-    let toon = case.toon.as_ref().expect("validated TOON capture");
-    output.push_str("\nCounts include complete stdout and its trailing newline. Diff is TOON minus JSON; negative values are savings.\n\n| Tokenizer | JSON layout | JSON tokens | TOON tokens | Diff | % |\n| --- | --- | ---: | ---: | ---: | ---: |\n");
-    for (name, tokenizer) in &tokenizers.0 {
-        let toon = token_count(tokenizer, &toon.stdout);
-        for (layout, capture) in [("Compact", compact), ("Expanded", expanded)] {
-            let json = token_count(tokenizer, &capture.stdout);
-            let _ = writeln!(
-                output,
-                "| `{name}` | {layout} | {json} | {toon} | {:+} | {} |",
-                i128::from(toon) - i128::from(json),
-                percent(toon, json)
-            );
-        }
-    }
-    output
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "Eligibility validates UTF-8 stdout and an allocated token vector fits a 64-bit count on supported targets."
+)]
 fn token_count(tokenizer: &CoreBPE, bytes: &[u8]) -> u64 {
-    tokenizer
-        .encode_ordinary(std::str::from_utf8(bytes).expect("eligible UTF-8 stdout"))
-        .len() as u64
+    u64::try_from(
+        tokenizer
+            .encode_ordinary(std::str::from_utf8(bytes).expect("eligible UTF-8 stdout"))
+            .len(),
+    )
+    .expect("allocated token count fits u64")
 }
 
 #[allow(
     clippy::cast_precision_loss,
+    clippy::as_conversions,
     reason = "human-readable percentage of token counts"
 )]
 fn percent(toon: u64, json: u64) -> String {
@@ -807,6 +836,10 @@ fn write_stdout(output: &mut String, bytes: &[u8]) {
         Err(_) => bytes.escape_ascii().to_string(),
     };
     let longest = text.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The run length cannot exceed the allocated string length, bounded by isize::MAX."
+    )]
     let fence = "`".repeat(3.max(longest + 1));
     let _ = writeln!(output, "{fence}text");
     output.push_str(&text);
@@ -1156,7 +1189,7 @@ mod tests {
             output_mode: mode,
             provenance: Some(OutputProvenance {
                 fixture: "tests/stack-overflow/01-case.toon".to_owned(),
-                input_bytes: input_bytes.len() as u64,
+                input_bytes: u64::try_from(input_bytes.len()).unwrap(),
                 output_mode: mode,
                 environment: environment.clone(),
                 contract_sha256: contract_digest(

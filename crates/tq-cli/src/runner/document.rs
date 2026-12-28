@@ -255,7 +255,7 @@ impl<W: Write, E: Write> DocumentExecution<'_, '_, W, E> {
             {
                 RunError::Runtime(VmError::Halt {
                     status,
-                    stderr: Arc::from([] as [u8; 0]),
+                    stderr: Arc::from(<[u8; 0]>::default()),
                 })
             }
             error if self.plan.allows_recovery(&error) => RunError::ReportedRuntime(error),

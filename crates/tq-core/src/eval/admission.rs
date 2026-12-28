@@ -9,13 +9,17 @@ fn managed_subset_gap(bytecode: &Bytecode) -> Option<crate::Span> {
     let mut pending = vec![bytecode.root()];
     let mut seen = vec![false; bytecode.instructions().len()];
     while let Some(node) = pending.pop() {
-        let Some(instruction) = bytecode.instructions().get(node as usize) else {
+        let Some(instruction) = bytecode.instructions().get(crate::operand_index(node)) else {
             return bytecode
                 .instructions()
                 .first()
                 .map(|instruction| instruction.span);
         };
-        if std::mem::replace(&mut seen[node as usize], true) {
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "seen has one entry per instruction and the instruction lookup above succeeded."
+        )]
+        if std::mem::replace(&mut seen[crate::operand_index(node)], true) {
             continue;
         }
         if !managed_operation_supported(bytecode, &instruction.operation) {
@@ -41,10 +45,14 @@ fn reachable_user_call(bytecode: &Bytecode) -> bool {
     let mut pending = vec![bytecode.root()];
     let mut seen = vec![false; bytecode.instructions().len()];
     while let Some(node) = pending.pop() {
-        let Some(instruction) = bytecode.instructions().get(node as usize) else {
+        let Some(instruction) = bytecode.instructions().get(crate::operand_index(node)) else {
             continue;
         };
-        if std::mem::replace(&mut seen[node as usize], true) {
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "seen has one entry per instruction and the instruction lookup above succeeded."
+        )]
+        if std::mem::replace(&mut seen[crate::operand_index(node)], true) {
             continue;
         }
         if matches!(instruction.operation, Operation::UserCall { .. }) {
@@ -160,7 +168,12 @@ fn operation_children(bytecode: &Bytecode, operation: &Operation) -> Option<Vec<
         }
         Operation::UserCall { symbol, arguments } => {
             children.extend(arguments.iter().copied());
-            children.push(bytecode.functions().get(*symbol as usize)?.body);
+            children.push(
+                bytecode
+                    .functions()
+                    .get(crate::operand_index(*symbol))?
+                    .body,
+            );
         }
         Operation::Reduce {
             generator,

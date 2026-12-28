@@ -199,7 +199,13 @@ fn reserve_pending_slot() -> io::Result<PendingReservation> {
         phase: std::sync::atomic::AtomicU8::new(CLEANUP_IDLE),
         handle: Mutex::new(None),
     });
-    registry.0[index] = Some(std::sync::Arc::clone(&slot));
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "The slot came from this fixed-size cleanup registry and its length never changes."
+    )]
+    {
+        registry.0[index] = Some(std::sync::Arc::clone(&slot));
+    }
     drop(registry);
     let thread_slot = std::sync::Arc::clone(&slot);
     let handle = thread::Builder::new()
@@ -209,7 +215,13 @@ fn reserve_pending_slot() -> io::Result<PendingReservation> {
         Ok(handle) => handle,
         Err(error) => {
             let mut registry = lock_pending_registry();
-            registry.0[index] = None;
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "The slot came from this fixed-size cleanup registry and its length never changes."
+            )]
+            {
+                registry.0[index] = None;
+            }
             return Err(io::Error::other(format!(
                 "start reserved worker cleanup executor: {error}"
             )));
@@ -272,7 +284,11 @@ impl PendingReservation {
         if !matches!(*command, CleanupCommand::Wait) {
             return Err(io::Error::other("reserved cleanup executor is not idle"));
         }
-        *command = CleanupCommand::Pending(pending.take().expect("pending worker handoff payload"));
+        *command = CleanupCommand::Pending(
+            pending
+                .take()
+                .ok_or_else(|| io::Error::other("missing pending worker payload"))?,
+        );
         self.slot
             .phase
             .store(CLEANUP_PENDING, std::sync::atomic::Ordering::Release);
@@ -312,7 +328,13 @@ impl PendingReservation {
                 .as_ref()
                 .is_some_and(|slot| std::sync::Arc::ptr_eq(slot, &self.slot))
         }) {
-            registry.0[self.index] = None;
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "The slot came from this fixed-size cleanup registry and its length never changes."
+            )]
+            {
+                registry.0[self.index] = None;
+            }
         }
         self.held = false;
     }
@@ -672,7 +694,8 @@ fn run_worker(
     let mut cancellation_deadline = None;
     let deadline = Instant::now()
         .checked_add(invocation.timeout.saturating_add(WORKER_STARTUP_TIMEOUT))
-        .unwrap_or_else(|| Instant::now() + WORKER_STARTUP_TIMEOUT);
+        .or_else(|| Instant::now().checked_add(WORKER_STARTUP_TIMEOUT))
+        .ok_or_else(|| io_failure("worker deadline overflow".to_owned()))?;
     loop {
         match owner.observe_exit() {
             Ok(true) => break,
@@ -695,7 +718,11 @@ fn run_worker(
                     });
                 }
                 abort_requested = true;
-                cancellation_deadline = Some(Instant::now() + WORKER_STARTUP_TIMEOUT);
+                cancellation_deadline = Some(
+                    Instant::now()
+                        .checked_add(WORKER_STARTUP_TIMEOUT)
+                        .ok_or_else(|| io_failure("cancellation deadline overflow".to_owned()))?,
+                );
             }
             Ok(false)
                 if abort_requested
@@ -892,7 +919,9 @@ impl Drop for ReplyMarkerGuard {
 
 fn terminate_worker(owner: &mut NativeChild) -> io::Result<()> {
     owner.terminate()?;
-    let deadline = Instant::now() + WORKER_STARTUP_TIMEOUT;
+    let deadline = Instant::now()
+        .checked_add(WORKER_STARTUP_TIMEOUT)
+        .ok_or_else(|| io::Error::other("cleanup deadline overflow"))?;
     while !owner.observe_exit()? {
         if Instant::now() >= deadline {
             return Err(io::Error::new(
@@ -1065,7 +1094,7 @@ pub fn run() -> Result<(), String> {
     // Keeping this conversion explicit documents the bound passed to `take`.
     let mut input = Vec::new();
     io::stdin()
-        .take(u64::try_from(MAX_REQUEST_BYTES + 1).expect("request cap fits u64"))
+        .take(crate::byte_count(MAX_REQUEST_BYTES + 1))
         .read_to_end(&mut input)
         .map_err(|error| format!("read worker request: {error}"))?;
     if input.len() > MAX_REQUEST_BYTES {
@@ -1311,20 +1340,10 @@ fn worker_beside(current: &Path) -> io::Result<PathBuf> {
 
 fn worker_identity(path: &Path) -> io::Result<WorkerIdentity> {
     use sha2::{Digest as _, Sha256};
-    const HEX: &[u8; 16] = b"0123456789abcdef";
 
     let mut hash = Sha256::new();
     hash.update(fs::read(path)?);
-    let executable_sha256 = hash
-        .finalize()
-        .iter()
-        .flat_map(|byte| {
-            [
-                char::from(HEX[usize::from(byte >> 4)]),
-                char::from(HEX[usize::from(byte & 15)]),
-            ]
-        })
-        .collect();
+    let executable_sha256 = crate::compatibility::encode_hex(&hash.finalize());
     Ok(WorkerIdentity {
         executable_sha256,
         launch_protocol: format!("tq-bench-worker-protocol-v{PROTOCOL_VERSION}"),
@@ -1500,7 +1519,7 @@ mod tests {
         write_reply(&path, &exact).expect("payload plus newline fits reply cap");
         assert_eq!(
             std::fs::metadata(&path).unwrap().len(),
-            MAX_REPLY_BYTES as u64
+            crate::byte_count(MAX_REPLY_BYTES)
         );
         read_reply(&path).expect("bounded reply parses with newline");
 

@@ -286,3 +286,15 @@ See the [contributor guide](docs/contributing.md) for setup, validation, and
 development requirements.
 
 Licensed under MIT.
+
+## Rust lint checks
+
+Run `bash scripts/preflight.sh rust-lint` with Rust 1.99.0 and Clippy installed via rustup. Include the dependency probes and fuzz workspace. The latter resolves its own ignored lockfile.
+The checks cover the workspace, all targets and all features. Compiler warnings,
+Clippy warnings, pedantic findings and 13 selected restrictions block preflight.
+Nursery suggestions are reported separately and may remain open.
+
+Keep the four exceptions in `clippy.toml` limited to tests. Preserve behavior
+when fixing findings. If a lint misses a proven invariant, scope the exception
+to that lint and the smallest relevant item, and document the reason in code.
+Blanket suppressions are prohibited.

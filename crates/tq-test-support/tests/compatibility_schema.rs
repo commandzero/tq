@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Versioned compatibility-case schema tests.
 
 use serde_json::json;

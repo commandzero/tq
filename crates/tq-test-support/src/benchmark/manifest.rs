@@ -297,14 +297,14 @@ pub fn load_benchmark_catalog(directory: &Path) -> Result<BenchmarkCatalog, Benc
     let mut ids = std::collections::BTreeSet::new();
     let mut cases = Vec::new();
     for path in paths {
-        for (index, line) in fs::read(&path)?.split(|byte| *byte == b'\n').enumerate() {
+        for (line_number, line) in (1_usize..).zip(fs::read(&path)?.split(|byte| *byte == b'\n')) {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
             let case: BenchmarkCase =
                 serde_json::from_slice(line).map_err(|source| BenchmarkCatalogError::Json {
                     path: path.display().to_string(),
-                    line: index + 1,
+                    line: line_number,
                     source,
                 })?;
             for adapter in &case.adapters {
@@ -318,7 +318,7 @@ pub fn load_benchmark_catalog(directory: &Path) -> Result<BenchmarkCatalog, Benc
                 if let Some(message) = message {
                     return Err(BenchmarkCatalogError::InvalidAdapter {
                         path: path.display().to_string(),
-                        line: index + 1,
+                        line: line_number,
                         adapter_id: adapter.id.clone(),
                         message,
                     });
@@ -338,7 +338,7 @@ pub fn load_benchmark_catalog(directory: &Path) -> Result<BenchmarkCatalog, Benc
             if let Some(message) = reference_error {
                 return Err(BenchmarkCatalogError::InvalidReferenceAdapter {
                     path: path.display().to_string(),
-                    line: index + 1,
+                    line: line_number,
                     adapter_id: case.output_contract.reference_adapter.clone(),
                     message,
                 });

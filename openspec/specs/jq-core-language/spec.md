@@ -69,6 +69,17 @@ Field access, computed object access, array indexing, and slicing SHALL match jq
 - **WHEN** an array is indexed with an object without optional suppression
 - **THEN** evaluation produces a runtime type error
 
+### Requirement: Keyword field names
+Every keyword immediately following a single field dot SHALL act as the corresponding field name in root and nested lookups, optional access, assignment and fallback. Separate keywords SHALL retain their grammar.
+
+#### Scenario: Read and update keyword fields
+- **WHEN** a query reads `.label`, assigns `.item.break`, or evaluates `.item.if? // "missing"`
+- **THEN** the results match the corresponding quoted bracket operations
+
+#### Scenario: Preserve separate keywords
+- **WHEN** a query evaluates `. and false` or `label $out | .label, break $out, .break`
+- **THEN** the first returns false and the second emits only the label field before exiting the label
+
 ### Requirement: Iteration and generators
 Array/object iteration, pipe composition, and comma composition SHALL preserve jq result cardinality and order. Every upstream result SHALL independently feed the downstream filter.
 
@@ -94,6 +105,21 @@ Array and object constructors SHALL collect or combine generator results with jq
 #### Scenario: Computed object key
 - **WHEN** `{(.key): .value}` is evaluated with a string key
 - **THEN** it emits an object containing that dynamic key
+
+### Requirement: Keyword object keys
+The language SHALL treat every unquoted keyword as its literal spelling in object constructor and destructuring key positions. Keywords in expressions and quoted, variable, and computed keys SHALL retain their existing meanings.
+
+#### Scenario: Shorthand key
+- **WHEN** `{label}` runs on `{"label":"v"}`
+- **THEN** it emits `{"label":"v"}`
+
+#### Scenario: Explicit key with a keyword expression
+- **WHEN** `{if: (if true then 1 else 0 end)}` runs on `null`
+- **THEN** it emits `{"if":1}`
+
+#### Scenario: Object binding
+- **WHEN** `. as {label: $x} | $x` runs on `{"label":"v"}`
+- **THEN** it emits `"v"`
 
 ### Requirement: Conditionals and boolean control
 The language SHALL support `if/then/elif/else/end`, `and`, `or`, unary `not`, and alternative `//` with jq-compatible truthiness, short-circuiting, and result multiplicity.

@@ -455,7 +455,7 @@ fn env_variable_is_consistent_across_all_evaluator_routes() {
     let kernel = compile("$ENV");
     let kernel_bytecode = kernel.bytecode();
     assert!(matches!(
-        kernel_bytecode.instructions()[kernel_bytecode.root() as usize].operation,
+        kernel_bytecode.instructions()[crate::operand_index(kernel_bytecode.root())].operation,
         Operation::Variable(_)
     ));
 
@@ -501,7 +501,8 @@ fn env_variable_is_consistent_across_all_evaluator_routes() {
     let managed = compile("[$ENV.KNOWN_SENTINEL]");
     assert!(managed.bytecode().managed_tree_execution());
     assert!(!matches!(
-        managed.bytecode().instructions()[managed.bytecode().root() as usize].operation,
+        managed.bytecode().instructions()[crate::operand_index(managed.bytecode().root())]
+            .operation,
         Operation::Variable(_)
     ));
 
@@ -811,7 +812,7 @@ fn path_and_stream_builtins_match_jq_order_and_creation() {
     );
     assert_eq!(
         json(run("fromstream(([[0,0],1],[[0,0]]))", "null")),
-        [] as [String; 0]
+        <[String; 0]>::default()
     );
     let prior_then_error = json(run("fromstream((([[],1], error(\"later\"))))", "null"));
     assert_eq!(prior_then_error[0], "1");
@@ -832,7 +833,7 @@ fn path_and_stream_builtins_match_jq_order_and_creation() {
     );
     assert_eq!(
         run("fromstream([[0],1])", "null"),
-        [] as [Result<Value, String>; 0]
+        <[Result<Value, String>; 0]>::default()
     );
 }
 
@@ -1382,7 +1383,7 @@ fn format_filters_match_jq_across_generator_and_fallback_paths() {
     );
     assert_eq!(
         run(r#"@uri "x=\(empty)""#, "null"),
-        [] as [Result<Value, String>; 0]
+        <[Result<Value, String>; 0]>::default()
     );
     assert_eq!(
         json(run("@csv, @tsv, @sh", r#"["a b",1,null,true]"#)),

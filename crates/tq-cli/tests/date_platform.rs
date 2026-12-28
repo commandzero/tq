@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Controlled date, environment, clock, and input-source process contracts.
 
 use std::{
@@ -53,7 +55,7 @@ fn controlled_date_environment_clock_and_source_metadata_match_contracts() {
         br#"["controlled-environment","number"]
 "#
     );
-    assert_eq!(environment.stderr, [] as [u8; 0]);
+    assert_eq!(environment.stderr, <[u8; 0]>::default());
 
     let date = run(
         &[
@@ -67,7 +69,7 @@ fn controlled_date_environment_clock_and_source_metadata_match_contracts() {
     );
     assert!(date.status.success(), "{date:?}");
     assert_eq!(date.stdout, b"\"2020-01-02T03:04:05Z\"\n");
-    assert_eq!(date.stderr, [] as [u8; 0]);
+    assert_eq!(date.stderr, <[u8; 0]>::default());
 
     let directory = tempdir().expect("source metadata directory");
     let input = directory.path().join("source.json");
@@ -89,5 +91,5 @@ fn controlled_date_environment_clock_and_source_metadata_match_contracts() {
         source.stdout,
         format!("[{:?},1]\n", input.display()).as_bytes()
     );
-    assert_eq!(source.stderr, [] as [u8; 0]);
+    assert_eq!(source.stderr, <[u8; 0]>::default());
 }

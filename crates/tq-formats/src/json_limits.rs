@@ -67,12 +67,18 @@ impl<R> JsonLimitReader<R> {
         self.checked = 0;
         while self.checked < bytes.len() {
             if self.string == StringState::Plain && self.unicode_digits == 0 {
-                let remaining = &bytes[self.checked..];
+                let remaining = bytes.split_at(self.checked).1;
                 let length = memchr::memchr2(b'"', b'\\', remaining).unwrap_or(remaining.len());
                 let accepted =
                     length.min(self.maximum_token_bytes.saturating_sub(self.token_bytes));
-                self.token_bytes += accepted;
-                self.checked += accepted;
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "Accepted bytes are bounded by the remaining token budget and the unread slice."
+                )]
+                {
+                    self.token_bytes += accepted;
+                    self.checked += accepted;
+                }
                 if accepted != length {
                     return Err(self.reject("token-bytes"));
                 }
@@ -80,10 +86,18 @@ impl<R> JsonLimitReader<R> {
                     break;
                 }
             }
-            let byte = bytes[self.checked];
+            let Some(&byte) = bytes.get(self.checked) else {
+                break;
+            };
             if self.string != StringState::Outside {
                 self.string_byte(byte)?;
-                self.checked += 1;
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "The cursor advanced only after fetching an existing byte."
+                )]
+                {
+                    self.checked += 1;
+                }
                 continue;
             }
             if byte.is_ascii_whitespace()
@@ -106,12 +120,24 @@ impl<R> JsonLimitReader<R> {
                     if self.depth >= self.maximum_depth {
                         return Err(self.reject("depth"));
                     }
-                    self.depth += 1;
+                    #[allow(
+                        clippy::arithmetic_side_effects,
+                        reason = "The preceding comparison requires depth below maximum_depth."
+                    )]
+                    {
+                        self.depth += 1;
+                    }
                 }
                 b']' | b'}' => self.depth = self.depth.saturating_sub(1),
                 _ => {}
             }
-            self.checked += 1;
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "The cursor advanced only after fetching an existing byte."
+            )]
+            {
+                self.checked += 1;
+            }
         }
         Ok(())
     }
@@ -120,7 +146,13 @@ impl<R> JsonLimitReader<R> {
         let decoded = if self.unicode_digits != 0 {
             self.unicode_value = (self.unicode_value << 4)
                 | u16::try_from(char::from(byte).to_digit(16).unwrap_or(0)).unwrap_or(0);
-            self.unicode_digits -= 1;
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "Only the nonzero Unicode escape counter enters this branch."
+            )]
+            {
+                self.unicode_digits -= 1;
+            }
             if self.unicode_digits != 0 {
                 return Ok(());
             }
@@ -161,7 +193,13 @@ impl<R> JsonLimitReader<R> {
         if decoded > self.maximum_token_bytes.saturating_sub(self.token_bytes) {
             return Err(self.reject("token-bytes"));
         }
-        self.token_bytes += decoded;
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "The decoded width was checked against the remaining token budget."
+        )]
+        {
+            self.token_bytes += decoded;
+        }
         Ok(())
     }
 }
@@ -175,7 +213,7 @@ impl<R: Read> Read for JsonLimitReader<R> {
             return Err(self.reject(resource));
         }
         let count = self.reader.read(output)?;
-        if let Err(error) = self.check(&output[..count]) {
+        if let Err(error) = self.check(output.get(..count).ok_or(io::ErrorKind::InvalidData)?) {
             if self.checked == 0 {
                 return Err(error);
             }

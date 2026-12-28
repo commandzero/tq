@@ -30,8 +30,12 @@ impl Read for InputReader<'_> {
             return Err(io::Error::other("large-input preparation cancelled"));
         }
         let count = self.file.read(buffer)?;
-        self.digest.update(&buffer[..count]);
-        self.bytes += count as u64;
+        self.digest
+            .update(buffer.get(..count).ok_or(io::ErrorKind::InvalidData)?);
+        self.bytes = self
+            .bytes
+            .checked_add(u64::try_from(count).map_err(io::Error::other)?)
+            .ok_or(io::ErrorKind::InvalidData)?;
         Ok(count)
     }
 }

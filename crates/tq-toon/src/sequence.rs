@@ -156,7 +156,7 @@ mod tests {
             WriterConfig::default(),
         )
         .unwrap();
-        assert_eq!(output, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
     }
 
     #[test]
@@ -169,7 +169,7 @@ mod tests {
             error,
             SequenceError::Cardinality(CardinalityError::Multiple)
         ));
-        assert_eq!(output, [] as [u8; 0]);
+        assert_eq!(output, <[u8; 0]>::default());
 
         write_unframed(&mut output, [&values[0]], WriterConfig::default()).unwrap();
         assert_eq!(output, b"true");
@@ -187,7 +187,7 @@ mod tests {
             bytes: Vec::new(),
         };
         assert!(write_sequence(&mut failing, [&value], WriterConfig::default()).is_err());
-        assert_ne!(failing.bytes, [] as [u8; 0]);
+        assert_ne!(failing.bytes, <[u8; 0]>::default());
     }
 
     struct FailAfter {
@@ -200,7 +200,9 @@ mod tests {
             if self.bytes.len() >= self.limit {
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "injected"));
             }
-            let count = buffer.len().min(self.limit - self.bytes.len());
+            let count = buffer
+                .len()
+                .min(self.limit.checked_sub(self.bytes.len()).unwrap());
             self.bytes.extend_from_slice(&buffer[..count]);
             Ok(count)
         }
@@ -210,6 +212,10 @@ mod tests {
         }
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The test scanner advances across known SGR pairs or single bytes in an allocated fixture."
+    )]
     fn strip_sgr(bytes: &[u8]) -> Vec<u8> {
         let mut output = Vec::with_capacity(bytes.len());
         let mut index = 0;

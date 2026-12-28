@@ -389,10 +389,10 @@ impl<R: Read> JsonRecoveryDecoder<R> {
             }
             Some(Container::Key(_)) => {
                 let Some(Container::Key(key)) = self.containers.pop() else {
-                    unreachable!()
+                    return Err(parse_error("Objects must consist of key:value pairs"));
                 };
                 let Some(Container::Object { values, count }) = self.containers.last_mut() else {
-                    unreachable!()
+                    return Err(parse_error("Objects must consist of key:value pairs"));
                 };
                 if self.retain_documents {
                     values.insert(key, value);

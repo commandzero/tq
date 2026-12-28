@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Synchronous scalar dispatch preserves managed execution contracts.
 
 use std::sync::{Arc, atomic::AtomicBool};

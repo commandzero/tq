@@ -5,6 +5,15 @@ use std::io;
 use thiserror::Error;
 use tq_core::{Diagnostic, Value};
 
+#[allow(
+    clippy::as_conversions,
+    reason = "The compile-time check guarantees lossless widening of input offsets and counts."
+)]
+const fn count_u64(value: usize) -> u64 {
+    const { assert!(usize::BITS <= u64::BITS) }
+    value as u64
+}
+
 mod adapters;
 mod catalog;
 mod codec_input;

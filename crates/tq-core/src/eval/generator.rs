@@ -283,26 +283,17 @@ impl CombinationsState {
         }
 
         if self.started {
-            let mut position = self.dimensions.len();
-            loop {
-                if position == 0 {
-                    self.done = true;
-                    return Ok(None);
-                }
-                position -= 1;
-                self.indices[position] = self.indices[position].saturating_add(1);
-                if self.indices[position] < self.dimensions[position].len() {
-                    self.current[position] =
-                        self.dimensions[position][self.indices[position]].clone();
-                    break;
-                }
-                self.indices[position] = 0;
-                self.current[position] = self.dimensions[position][0].clone();
+            if !super::advance_combination(&self.dimensions, &mut self.indices, &mut self.current) {
+                self.done = true;
+                return Ok(None);
             }
         } else {
             self.indices.resize(self.dimensions.len(), 0);
-            self.current
-                .extend(self.dimensions.iter().map(|dimension| dimension[0].clone()));
+            self.current.extend(
+                self.dimensions
+                    .iter()
+                    .filter_map(|dimension| dimension.first().cloned()),
+            );
             self.started = true;
         }
         if self.current.len() > self.limits.fork_stack {
@@ -397,7 +388,7 @@ impl ToStreamState {
                     next,
                     last_child,
                 } => {
-                    if next < values.len() {
+                    if let Some(value) = values.get(next) {
                         let child_path =
                             extend_path(&path, PathComponent::Index(next), &self.limits)?;
                         self.push_frame(StreamFrame::Array {
@@ -407,7 +398,7 @@ impl ToStreamState {
                             last_child: Some(child_path.clone()),
                         })?;
                         self.push_frame(StreamFrame::Visit {
-                            value: values[next].clone(),
+                            value: value.clone(),
                             path: child_path,
                         })?;
                     } else {
@@ -524,7 +515,13 @@ fn bounded_stream_event(
             "stream event must contain a path and optional value".to_owned(),
         ));
     }
-    let path = bounded_path(&parts[0], limits, charge)?;
+    let path = bounded_path(
+        parts
+            .first()
+            .ok_or_else(|| super::invalid("missing stream path"))?,
+        limits,
+        charge,
+    )?;
     Ok((path, parts.get(1).cloned()))
 }
 
@@ -541,7 +538,7 @@ pub(super) fn truncate_stream_event(
     charge: &mut impl FnMut() -> Result<(), VmError>,
 ) -> Result<Option<Value>, VmError> {
     charge()?;
-    let zero = Value::Number(Number::parse("0").expect("zero is a valid index"));
+    let zero = Value::Number(Number::from_usize(0));
     let path_value = super::access_index(event, &zero)?;
     let (path_length, path_len, path_kind) = truncate_path_shape(&path_value, charge)?;
     let retain = match count_value {
@@ -603,6 +600,7 @@ fn truncate_path_shape(
         Value::Number(number) => {
             let length = number.as_f64().abs();
             #[allow(
+                clippy::as_conversions,
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
                 reason = "finite nonnegative lengths use Rust's saturating float-to-usize conversion"
@@ -705,6 +703,7 @@ fn truncate_start(value: &Value, path_len: usize) -> Result<Option<usize>, VmErr
         Value::Number(number) => {
             let count = number.as_f64();
             #[allow(
+                clippy::as_conversions,
                 clippy::cast_precision_loss,
                 reason = "path lengths are bounded runtime indices compared with jq's floating count"
             )]
@@ -773,7 +772,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(pull_all(state).unwrap(), [] as [Value; 0]);
+        assert_eq!(pull_all(state).unwrap(), Vec::<Value>::new());
 
         let state = start(
             "range",
@@ -784,7 +783,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(pull_all(state).unwrap(), [] as [Value; 0]);
+        assert_eq!(pull_all(state).unwrap(), Vec::<Value>::new());
 
         let state = start(
             "range",
@@ -995,7 +994,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(pull_all(state).unwrap(), [] as [Value; 0]);
+        assert_eq!(pull_all(state).unwrap(), Vec::<Value>::new());
 
         let state = start(
             "combinations",
@@ -1006,7 +1005,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(pull_all(state).unwrap(), [] as [Value; 0]);
+        assert_eq!(pull_all(state).unwrap(), Vec::<Value>::new());
 
         let state = start("combinations", &Value::Null, &[], 1, VmLimits::default())
             .unwrap()

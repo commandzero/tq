@@ -271,7 +271,10 @@ fn automatic_committed_reader<R: Read, W: Write, E: Write, M>(
         );
     }
     let input = NativeFormat::from_input(format)
-        .expect("input is committed")
+        .ok_or_else(|| FormatError::Parse {
+            format,
+            message: "missing committed input format".to_owned(),
+        })?
         .select_input(decode_options(options, format), InputRepresentation::Events)?
         .open(reader, identity);
     let parallel = (executor.hybrid_suffix.is_some() && parallel_worker_count() > 1).then_some(
@@ -398,6 +401,10 @@ impl HybridCollection {
         if plan.hybrid_preparation() == HybridPreparation::StableSortRuns {
             let in_flight_bytes = options.limits.hybrid_in_flight_bytes.max(1);
             let in_flight_batches = options.limits.hybrid_in_flight_batches.max(1);
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "The batch count is clamped to at least one immediately above."
+            )]
             let config = (
                 options.limits.hybrid_batch_values.max(1),
                 (in_flight_bytes / in_flight_batches).max(1),
@@ -421,6 +428,10 @@ impl HybridCollection {
             }
             Self::StableSort { pipeline, .. } => {
                 let bytes = estimate_value_bytes(&value).saturating_add(32);
+                #[allow(
+                    clippy::expect_used,
+                    reason = "The sort pipeline is installed on creation and replaced before more values are admitted."
+                )]
                 pipeline
                     .as_mut()
                     .expect("active hybrid sort pipeline")
@@ -439,6 +450,10 @@ impl HybridCollection {
                 StableSortPipelineObservations::default(),
             )),
             Self::StableSort { pipeline, config } => {
+                #[allow(
+                    clippy::expect_used,
+                    reason = "The active sort pipeline is taken only when finalizing this collection."
+                )]
                 let active = pipeline.take().expect("active hybrid sort pipeline");
                 let (values, observations) = active.finish().map_err(hybrid_pipeline_error)?;
                 *pipeline = Some(hybrid_sort_pipeline(*config));
@@ -488,7 +503,7 @@ fn runtime_spool_for(options: &RunOptions) -> RuntimeSpool {
             .unwrap_or(u64::MAX),
         maximum_depth: options.limits.depth,
         maximum_token_bytes: options.limits.token_bytes,
-        maximum_decoded_bytes: options.limits.preparation_memory_bytes as u64,
+        maximum_decoded_bytes: crate::byte_count(options.limits.preparation_memory_bytes),
         spool_directory: std::env::temp_dir(),
         allow_spool: options.capability_policy.filesystem,
     };
@@ -545,10 +560,10 @@ impl PrefixProbe {
         }
         let compatible = match replacement {
             SelectionReplacement::ArrayStart => {
-                matches!(self.prefix[boundary], PathComponent::Index(_))
+                matches!(self.prefix.get(boundary), Some(PathComponent::Index(_)))
             }
             SelectionReplacement::ObjectStart => {
-                matches!(self.prefix[boundary], PathComponent::Key(_))
+                matches!(self.prefix.get(boundary), Some(PathComponent::Key(_)))
             }
             SelectionReplacement::Scalar(_) | SelectionReplacement::Missing => false,
         };
@@ -627,6 +642,10 @@ impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
         stderr: &'a mut E,
         hybrid_suffix: Option<&'a Plan<Compiled, HybridBlocking>>,
     ) -> Self {
+        #[allow(
+            clippy::expect_used,
+            reason = "The selected automatic producer stores its proven prefix at plan construction."
+        )]
         let prefix = plan
             .automatic_prefix()
             .expect("automatic plan has a proven prefix");
@@ -861,7 +880,7 @@ impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
         self.prepare_root_storage(value_bytes, required_index_bytes)?;
         if new_key {
             let PathComponent::Key(key) = component else {
-                unreachable!("new object key requires a key path component")
+                return Err(invalid_automatic_event());
             };
             self.root_object_order
                 .try_reserve_exact(1)
@@ -964,6 +983,10 @@ impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
                 SelectionFallback::PresentEmptyObject { .. } => self.run_staged_item(
                     RuntimeSpoolItem::Base(Value::object(tq_core::Object::new())),
                 ),
+                #[allow(
+                    clippy::unreachable,
+                    reason = "Missing selections are handled before this replacement dispatch."
+                )]
                 SelectionFallback::Missing { .. } => unreachable!("missing handled above"),
             }
         } else if !spool.is_empty() {
@@ -1131,8 +1154,10 @@ impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
         record_bytes: usize,
     ) -> Result<(), RunError> {
         let target_length = self.prefix.len().saturating_add(1);
-        let target = path[..target_length].to_vec();
-        let relative = &path[target_length..];
+        let (target, relative) = path
+            .split_at_checked(target_length)
+            .ok_or_else(invalid_automatic_event)?;
+        let target = target.to_vec();
 
         if self
             .current
@@ -1172,7 +1197,7 @@ impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
                 .as_ref()
                 .is_some_and(|capture| capture.path == target)
             {
-                let capture = self.current.take().expect("capture was checked");
+                let capture = self.current.take().ok_or_else(invalid_automatic_event)?;
                 self.retention.completed_subtrees =
                     self.retention.completed_subtrees.saturating_add(1);
                 let mut used_bytes = capture.bytes;
@@ -1200,9 +1225,10 @@ impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
                 .saturating_add(build_node_path_bytes(relative)),
             0,
         )?;
+        let first = relative.first().ok_or_else(invalid_automatic_event)?;
         let capture = self.current.get_or_insert_with(|| Capture {
             path: target,
-            root: BuildNode::empty_for(&relative[0]),
+            root: BuildNode::empty_for(first),
             bytes: 0,
         });
         capture.bytes = capture.bytes.saturating_add(record_cost);
@@ -1245,7 +1271,10 @@ impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
         record_bytes: usize,
     ) -> Result<(), RunError> {
         let item_length = self.prefix.len().saturating_add(1);
-        let item = path[..item_length].to_vec();
+        let (item, relative) = path
+            .split_at_checked(item_length)
+            .ok_or_else(invalid_automatic_event)?;
+        let item = item.to_vec();
         if self
             .current_item
             .as_ref()
@@ -1259,14 +1288,18 @@ impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
         let Some(value) = value else {
             return Ok(());
         };
-        let position = self.projection_position(&path[item_length..]);
+        let projection = self
+            .projection
+            .as_deref()
+            .ok_or_else(invalid_automatic_event)?;
+        let position = Self::projection_position(relative, projection);
         match position {
             ProjectionPosition::WholeItem => {
                 self.prepare_projection_value(&value, record_bytes)?;
                 self.deferred_item = Some(value);
                 Ok(())
             }
-            ProjectionPosition::Fallback => self.defer_projected_item(&path[item_length..], value),
+            ProjectionPosition::Fallback => self.defer_projected_item(relative, value),
             ProjectionPosition::Selected => {
                 self.prepare_projection_value(&value, record_bytes)?;
                 self.current = Some(Capture {
@@ -1276,21 +1309,25 @@ impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
                 });
                 Ok(())
             }
-            ProjectionPosition::Descendant(depth) => {
-                self.capture_projection_child(path, item_length + depth, value, record_bytes)
-            }
+            ProjectionPosition::Descendant(depth) => self.capture_projection_child(
+                path,
+                item_length
+                    .checked_add(depth)
+                    .ok_or_else(invalid_automatic_event)?,
+                value,
+                record_bytes,
+            ),
             ProjectionPosition::Unrelated => Ok(()),
         }
     }
 
-    fn projection_position(&self, relative: &[PathComponent]) -> ProjectionPosition {
+    fn projection_position(
+        relative: &[PathComponent],
+        projection: &[PathComponent],
+    ) -> ProjectionPosition {
         if relative.is_empty() {
             return ProjectionPosition::WholeItem;
         }
-        let projection = self
-            .projection
-            .as_deref()
-            .expect("projection branch requires a projected path");
         if path_kind_mismatch(relative, projection) {
             return ProjectionPosition::Fallback;
         }
@@ -1344,7 +1381,10 @@ impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
         value: Value,
         record_bytes: usize,
     ) -> Result<(), RunError> {
-        let captured_path = &path[projection_depth..];
+        let (prefix, captured_path) = path
+            .split_at_checked(projection_depth)
+            .ok_or_else(invalid_automatic_event)?;
+        let first = captured_path.first().ok_or_else(invalid_automatic_event)?;
         let record_cost = record_bytes.saturating_add(64);
         self.prepare_root_storage(
             record_cost
@@ -1353,8 +1393,8 @@ impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
             0,
         )?;
         let capture = self.current.get_or_insert_with(|| Capture {
-            path: path[..projection_depth].to_vec(),
-            root: BuildNode::empty_for(&captured_path[0]),
+            path: prefix.to_vec(),
+            root: BuildNode::empty_for(first),
             bytes: 0,
         });
         capture.bytes = capture.bytes.saturating_add(record_cost);
@@ -1504,7 +1544,7 @@ impl<'a, W: Write, E: Write, M> AutomaticExecutor<'a, W, E, M> {
         let (values, preparation) = self
             .collected
             .as_mut()
-            .expect("hybrid execution collects producer results")
+            .ok_or_else(invalid_automatic_event)?
             .finish_document()?;
         self.retention.sort_runs = self.retention.sort_runs.saturating_add(preparation.batches);
         self.retention.in_flight_batches_high_water = self
@@ -1647,12 +1687,16 @@ impl<W: Write, E: Write, M> SelectedRootSink for AutomaticExecutor<'_, W, E, M> 
         path: &[PathComponent],
         _replacement: SelectionReplacement,
     ) -> Result<(), Self::Error> {
-        let item_length = self.prefix.len() + 1;
-        let target = &path[..item_length];
+        let item_length = self
+            .prefix
+            .len()
+            .checked_add(1)
+            .ok_or("selection depth overflow")?;
+        let target = path.get(..item_length).ok_or("missing item path")?;
         let pending = self.current_item.as_deref().or_else(|| {
             self.current
                 .as_ref()
-                .map(|capture| &capture.path[..item_length])
+                .and_then(|capture| capture.path.get(..item_length))
         });
         if path.len() == item_length || pending.is_some_and(|pending| pending != target) {
             self.finish_pending_root_item().map_err(|error| {
@@ -1674,12 +1718,12 @@ impl<W: Write, E: Write, M> SelectedRootSink for AutomaticExecutor<'_, W, E, M> 
             } else if let Some(capture) = self.current.as_mut()
                 && path.starts_with(&capture.path)
             {
-                capture.root.clear_path(&path[capture.path.len()..]);
+                capture.root.clear_path(path.split_at(capture.path.len()).1);
             }
             if self
                 .projection
                 .as_ref()
-                .is_some_and(|projection| projection.starts_with(&path[item_length..]))
+                .is_some_and(|projection| projection.starts_with(path.split_at(item_length).1))
             {
                 self.deferred_item = None;
             }
@@ -1786,10 +1830,13 @@ impl BuildNode {
                         .map_err(|_| RunError::Resource("subtree-memory"))?;
                     values.resize_with(index.saturating_add(1), || Self::Missing);
                 }
-                if !tail.is_empty() && matches!(values[*index], Self::Missing) {
-                    values[*index] = Self::empty_for(&tail[0]);
+                let child = values.get_mut(*index).ok_or_else(invalid_automatic_event)?;
+                if let Some(first) = tail.first()
+                    && matches!(child, Self::Missing)
+                {
+                    *child = Self::empty_for(first);
                 }
-                values[*index].insert_bounded(tail, value, maximum_bytes, used_bytes)
+                child.insert_bounded(tail, value, maximum_bytes, used_bytes)
             }
             PathComponent::Key(key) => {
                 let Self::Object(values) = self else {
@@ -1797,7 +1844,7 @@ impl BuildNode {
                 };
                 let index = values.iter().position(|(candidate, _)| candidate == key);
                 let child = if let Some(index) = index {
-                    &mut values[index].1
+                    &mut values.get_mut(index).ok_or_else(invalid_automatic_event)?.1
                 } else {
                     charge_build_node_bytes(
                         used_bytes,
@@ -1808,10 +1855,12 @@ impl BuildNode {
                         .try_reserve_exact(1)
                         .map_err(|_| RunError::Resource("subtree-memory"))?;
                     values.push((Arc::clone(key), Self::Missing));
-                    &mut values.last_mut().expect("entry was pushed").1
+                    &mut values.last_mut().ok_or_else(invalid_automatic_event)?.1
                 };
-                if !tail.is_empty() && matches!(child, Self::Missing) {
-                    *child = Self::empty_for(&tail[0]);
+                if let Some(first) = tail.first()
+                    && matches!(child, Self::Missing)
+                {
+                    *child = Self::empty_for(first);
                 }
                 child.insert_bounded(tail, value, maximum_bytes, used_bytes)
             }

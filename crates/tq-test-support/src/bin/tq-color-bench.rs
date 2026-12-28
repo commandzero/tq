@@ -12,23 +12,28 @@ use report::{
     CASES, ColorReport, ColorRow, check_colored_output, checked_sample, render_reports, sha256,
 };
 
+const USAGE: &str = "Usage: tq-color-bench run TQ_BIN WEEK_JSON MONTH_JSON ARCHIVE_DIR MARKDOWN_PAGE\n       tq-color-bench --render-only MARKDOWN_PAGE WEEK_REPORT MONTH_REPORT";
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    match args.first().map(String::as_str) {
-        Some("--internal-rss-control") => return Ok(()),
-        Some("--internal-rss-probe") => {
+    let (binary, week, month, archive, page) = match args.as_slice() {
+        [mode, ..] if mode == "--internal-rss-control" => return Ok(()),
+        [mode, ..] if mode == "--internal-rss-probe" => {
             run_allocation_probe(64 * 1024 * 1024, 1)?;
             return Ok(());
         }
-        Some("--render-only") if args.len() >= 4 => {
-            let reports = args[2..].iter().map(|path| {
-                Ok(serde_json::from_slice(&fs::read(path)?)?)
-            }).collect::<Result<Vec<ColorReport>, Box<dyn Error>>>()?;
-            return render_reports(&PathBuf::from(&args[1]), &reports);
+        [mode, page, files @ ..] if mode == "--render-only" && files.len() >= 2 => {
+            let reports = files
+                .iter()
+                .map(|path| Ok(serde_json::from_slice(&fs::read(path)?)?))
+                .collect::<Result<Vec<ColorReport>, Box<dyn Error>>>()?;
+            return render_reports(&PathBuf::from(page), &reports);
         }
-        Some("run") if args.len() == 6 => (),
-        _ => return Err("Usage: tq-color-bench run TQ_BIN WEEK_JSON MONTH_JSON ARCHIVE_DIR MARKDOWN_PAGE\n       tq-color-bench --render-only MARKDOWN_PAGE WEEK_REPORT MONTH_REPORT".into()),
-    }
+        [mode, binary, week, month, archive, page] if mode == "run" => {
+            (binary, week, month, archive, page)
+        }
+        _ => return Err(USAGE.into()),
+    };
     if cfg!(debug_assertions) {
         return Err(
             "color measurements require a release build; render-only works in debug builds".into(),
@@ -42,9 +47,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             "unset TQ_COLORS, JQ_COLORS and NO_COLOR before measuring the built-in palette".into(),
         );
     }
-    let binary = fs::canonicalize(&args[1])?;
-    let archive = PathBuf::from(&args[4]);
-    let page = PathBuf::from(&args[5]);
+    let binary = fs::canonicalize(binary)?;
+    let archive = PathBuf::from(archive);
+    let page = PathBuf::from(page);
     // Check the authored page before spending time measuring anything.
     tq_test_support::benchmark::replace_results_region(&page, &fs::read_to_string(&page)?, "")?;
     fs::create_dir_all(&archive)?;
@@ -58,7 +63,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let preflight = preflight_rss(None)?;
     let environment = collect_environment("release");
     let mut reports = Vec::new();
-    for (label, source) in [("week", &args[2]), ("month", &args[3])] {
+    for (label, source) in [("week", week), ("month", month)] {
         let source = fs::canonicalize(source)?;
         let mut report = ColorReport {
             source_bytes: fs::metadata(&source)?.len(),
@@ -138,7 +143,11 @@ fn measure_rows(report: &mut ColorReport, label: &str) -> Result<(), Box<dyn Err
                 ..request
             };
             let mut samples = Vec::new();
-            for index in 0..report.warmups + report.measured_samples {
+            for index in 0..report
+                .warmups
+                .checked_add(report.measured_samples)
+                .ok_or("sample count overflow")?
+            {
                 let sample = measure_process(&timed)?;
                 checked_sample(&sample)?;
                 if sample.output_bytes != expected_bytes {

@@ -194,8 +194,7 @@ impl SemanticDigester {
             let witness = if let Some(witness) = &mut self.witness {
                 witness
             } else {
-                self.witness = Some(WitnessWriter::new()?);
-                self.witness.as_mut().expect("witness was just created")
+                self.witness.insert(WitnessWriter::new()?)
             };
             witness.push(value_digest, line_count)?;
         }
@@ -284,7 +283,7 @@ fn toon_line_count(value: &Value) -> Result<u64, serde_json::Error> {
     let value = tq_core::Value::from_json(value.clone())
         .map_err(|error| serde_json::Error::io(std::io::Error::other(error.to_string())))?;
     let encoded = tq_toon::encode(&value, tq_toon::WriterConfig::default());
-    Ok(encoded.bytes().filter(|byte| *byte == b'\n').count() as u64 + 1)
+    Ok(crate::byte_count(encoded.split('\n').count()))
 }
 
 struct HashWriter<'a>(&'a mut Sha256);

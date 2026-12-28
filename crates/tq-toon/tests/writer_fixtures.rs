@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Exact-byte checks against the complete official TOON 4.4 encode fixtures.
 
 mod support;
@@ -321,6 +323,10 @@ fn lightweight_transcode_matches_dom_numeric_projection() {
     );
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The test scanner advances across known SGR pairs or single bytes in an allocated fixture."
+)]
 fn strip_sgr(bytes: &[u8]) -> Vec<u8> {
     let mut output = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -402,6 +408,10 @@ fn colored_transcode_direct_and_atomic_paths_strip_to_plain_bytes() {
     }
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The test scanner advances across known SGR pairs or single bytes in an allocated fixture."
+)]
 fn assert_colons_are_plain(bytes: &[u8]) {
     let mut styled = false;
     let mut index = 0;
@@ -613,5 +623,5 @@ fn transcode_and_document_writing_share_the_container_depth_boundary() {
             }
         ))
     ));
-    assert_eq!(consumer.into_inner(), [] as [u8; 0]);
+    assert_eq!(consumer.into_inner(), <[u8; 0]>::default());
 }

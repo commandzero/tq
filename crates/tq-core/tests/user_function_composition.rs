@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Public behavior tests for bounded composition of user-defined filters.
 
 use std::sync::{
@@ -118,11 +120,11 @@ fn empty_object_key_or_value_branches_do_not_emit_or_evaluate_later_fields() {
     assert_eq!(
         evaluate("def f: {(empty): error(\"unreached\")}; f", "null")
             .expect("empty key branch evaluates"),
-        [] as [tq_core::Value; 0]
+        <[tq_core::Value; 0]>::default()
     );
     assert_eq!(
         evaluate("def f: {a: empty}; f", "null").expect("empty value branch evaluates"),
-        [] as [tq_core::Value; 0]
+        <[tq_core::Value; 0]>::default()
     );
 }
 

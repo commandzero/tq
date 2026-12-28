@@ -22,9 +22,13 @@ fuzz_target!(|data: &[u8]| {
 
     let source = std::str::from_utf8(data.get(1..).unwrap_or_default()).unwrap_or(".");
     let formats = [
-        "@text", "@json", "@html", "@uri", "@csv", "@tsv", "@sh", "@base64",
-        "@base64d",
+        "@text", "@json", "@html", "@uri", "@csv", "@tsv", "@sh", "@base64", "@base64d",
     ];
+    #[allow(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "The fixed nine-element array is nonempty and the remainder is strictly less than its length."
+    )]
     let format = formats[selector % formats.len()];
     let query = match data.get(1).copied().unwrap_or_default() % 9 {
         0 => "..".to_owned(),
@@ -34,8 +38,7 @@ fuzz_target!(|data: &[u8]| {
         4 => "recurse(if type == \"array\" then .[] else empty end)".to_owned(),
         5 => format!("recurse(. + 1; . < {})", depth.min(16)),
         6 => "walk(if type == \"number\" then . + 1 else . end)".to_owned(),
-        7 => "label $outer | 1, (label $inner | 2, break $inner, 3), break $outer, 4"
-            .to_owned(),
+        7 => "label $outer | 1, (label $inner | 2, break $inner, 3), break $outer, 4".to_owned(),
         _ => "label $out | try (1, break $out, 2) catch ., 3".to_owned(),
     };
     let Ok(parsed) = parse(&query) else {

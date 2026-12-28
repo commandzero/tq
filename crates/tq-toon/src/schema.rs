@@ -84,7 +84,13 @@ impl RowSchema {
         for (key, value) in object {
             let children = match value {
                 Value::Object(nested) => {
-                    let Some(schema) = Self::build(nested, depth + 1, limits, field_count, bytes)?
+                    let Some(schema) = Self::build(
+                        nested,
+                        depth.checked_add(1).ok_or(SchemaError::Depth(depth))?,
+                        limits,
+                        field_count,
+                        bytes,
+                    )?
                     else {
                         return Ok(None);
                     };
@@ -131,6 +137,10 @@ fn charge_bytes(bytes: &mut usize, additional: usize, maximum: usize) -> Result<
     Ok(())
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "usize alignment is nonzero and two machine words fit in usize."
+)]
 pub(crate) fn retained_key_bytes(key: &str) -> usize {
     let alignment = mem::align_of::<usize>();
     key.len()
@@ -154,7 +164,7 @@ mod tests {
     fn schemas_match_recursive_key_sets_not_later_order() {
         let Value::Object(first) = value(r#"{"id":1,"profile":{"name":"Ada","city":"Paris"}}"#)
         else {
-            unreachable!()
+            panic!("fixture must decode to an object")
         };
         let schema = RowSchema::from_object(&first, SchemaLimits::default())
             .unwrap()
@@ -171,7 +181,7 @@ mod tests {
     #[test]
     fn schemas_reject_empty_nested_objects_and_enforce_budgets() {
         let Value::Object(empty_nested) = value(r#"{"child":{}}"#) else {
-            unreachable!()
+            panic!("fixture must decode to an object")
         };
         assert!(
             RowSchema::from_object(&empty_nested, SchemaLimits::default())
@@ -180,7 +190,7 @@ mod tests {
         );
 
         let Value::Object(object) = value(r#"{"id":1}"#) else {
-            unreachable!()
+            panic!("fixture must decode to an object")
         };
         assert_eq!(
             RowSchema::from_object(

@@ -99,6 +99,10 @@ impl From<SchemaError> for WriterError {
 /// Panics if the in-memory output fails, if encoding violates its UTF-8
 /// invariant, or if recursive schema inference exceeds its resource bounds.
 #[must_use]
+#[allow(
+    clippy::expect_used,
+    reason = "The infallible convenience API documents panics on schema limits and encoding failures. write_value exposes those errors."
+)]
 pub fn encode(value: &Value, config: WriterConfig) -> String {
     let mut output = Vec::new();
     write_value(&mut output, value, config).expect("writing TOON to memory cannot fail");
@@ -203,6 +207,10 @@ impl<'a, W: Write> Encoder<'a, W> {
         prefix: Option<&str>,
         container_depth: usize,
     ) -> Result<(), WriterError> {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Indentation follows bounded encoder nesting and adds at most two levels per container."
+        )]
         let content_depth = depth + usize::from(prefix.is_some()) + 1;
         let child_depth = container_depth.saturating_add(1);
         match value {
@@ -239,12 +247,22 @@ impl<'a, W: Write> Encoder<'a, W> {
         container_depth: usize,
     ) -> Result<(), WriterError> {
         Self::check_container_depth(container_depth)?;
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "Indentation follows bounded encoder nesting and adds at most two levels per container."
+        )]
         let content_depth = depth + usize::from(prefix.is_some()) + 1;
         self.start_line(depth, prefix)?;
         self.header(key, object.len(), true, Some(schema))?;
         for (entry_key, value) in object {
             let Value::Object(row) = value else {
-                unreachable!("keyed eligibility checked")
+                #[allow(
+                    clippy::unreachable,
+                    reason = "Schema eligibility checked this immutable value before selecting table layout."
+                )]
+                {
+                    unreachable!("keyed eligibility checked")
+                }
             };
             let row_depth = container_depth.saturating_add(1);
             Self::check_container_depth(row_depth)?;
@@ -286,7 +304,13 @@ impl<'a, W: Write> Encoder<'a, W> {
             let value = &object[&field.key];
             if let Some(children) = &field.children {
                 let Value::Object(nested) = value else {
-                    unreachable!("recursive eligibility checked")
+                    #[allow(
+                        clippy::unreachable,
+                        reason = "Schema eligibility checked this immutable value before selecting table layout."
+                    )]
+                    {
+                        unreachable!("recursive eligibility checked")
+                    }
                 };
                 self.row(
                     nested,
@@ -347,7 +371,13 @@ impl<'a, W: Write> Encoder<'a, W> {
             self.header(key, values.len(), false, Some(&schema))?;
             for value in values {
                 let Value::Object(object) = value else {
-                    unreachable!("tabular eligibility checked")
+                    #[allow(
+                        clippy::unreachable,
+                        reason = "Schema eligibility checked this immutable value before selecting table layout."
+                    )]
+                    {
+                        unreachable!("tabular eligibility checked")
+                    }
                 };
                 let row_depth = container_depth.saturating_add(1);
                 Self::check_container_depth(row_depth)?;
@@ -379,14 +409,27 @@ impl<'a, W: Write> Encoder<'a, W> {
             Value::Object(object) => {
                 Self::check_container_depth(container_depth)?;
                 let mut members = object.iter();
+                #[allow(
+                    clippy::expect_used,
+                    reason = "This branch excludes empty objects before reading the first member."
+                )]
                 let (first, value) = members.next().expect("non-empty object");
                 self.member(first, value, depth, Some("- "), container_depth)?;
                 for (key, value) in members {
+                    #[allow(
+                        clippy::arithmetic_side_effects,
+                        reason = "Indentation follows bounded encoder nesting and adds at most two levels per container."
+                    )]
                     self.member(key, value, depth + 1, None, container_depth)?;
                 }
                 Ok(())
             }
-            Value::Array(values) => {
+            Value::Array(values) =>
+            {
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "Indentation follows bounded encoder nesting and adds at most two levels per container."
+                )]
                 self.array(None, values, depth, Some("- "), depth + 1, container_depth)
             }
             _ => {
@@ -404,8 +447,8 @@ impl<'a, W: Write> Encoder<'a, W> {
         let mut spaces = depth.saturating_mul(self.config.indent_size);
         while spaces != 0 {
             let count = spaces.min(INDENT.len());
-            self.writer.write_all(&INDENT[..count])?;
-            spaces -= count;
+            self.writer.write_all(INDENT.split_at(count).0)?;
+            spaces = spaces.abs_diff(count);
         }
         if let Some(prefix) = prefix {
             if matches!(prefix, "-" | "- ") {
@@ -444,6 +487,10 @@ impl<'a, W: Write> Encoder<'a, W> {
                     Ok(())
                 }
             }
+            #[allow(
+                clippy::unreachable,
+                reason = "The caller separates container cases before entering scalar dispatch."
+            )]
             Value::Array(_) | Value::Object(_) => unreachable!("scalar context"),
         }
     }
@@ -498,13 +545,12 @@ fn write_quoted<W: Write + ?Sized>(
     palette: Option<&ColorPalette>,
 ) -> io::Result<()> {
     const CHUNK_SIZE: usize = 256;
-    const HEX: &[u8; 16] = b"0123456789abcdef";
 
     write_span(writer, palette, quote_role, b"\"")?;
     let mut chunk = [0_u8; CHUNK_SIZE];
     let mut length = 0;
     for character in value.chars() {
-        let mut encoded = [0_u8; 6];
+        let encoded;
         let mut utf8 = [0_u8; 4];
         let escaped: &[u8] = match character {
             '"' => b"\\\"",
@@ -513,25 +559,28 @@ fn write_quoted<W: Write + ?Sized>(
             '\r' => b"\\r",
             '\t' => b"\\t",
             character if character <= '\u{001f}' => {
-                let code = character as u32;
-                encoded[0..2].copy_from_slice(b"\\u");
-                encoded[2] = HEX[((code >> 12) & 0xf) as usize];
-                encoded[3] = HEX[((code >> 8) & 0xf) as usize];
-                encoded[4] = HEX[((code >> 4) & 0xf) as usize];
-                encoded[5] = HEX[(code & 0xf) as usize];
+                encoded = crate::control_escape(character);
                 &encoded
             }
             _ => character.encode_utf8(&mut utf8).as_bytes(),
         };
-        if length + escaped.len() > chunk.len() {
-            write_span(writer, palette, content_role, &chunk[..length])?;
+        if chunk.len().abs_diff(length) < escaped.len() {
+            write_span(writer, palette, content_role, chunk.split_at(length).0)?;
             length = 0;
         }
-        chunk[length..length + escaped.len()].copy_from_slice(escaped);
-        length += escaped.len();
+        chunk
+            .split_at_mut(length)
+            .1
+            .split_at_mut(escaped.len())
+            .0
+            .copy_from_slice(escaped);
+        length = length
+            .checked_add(escaped.len())
+            .ok_or(std::io::ErrorKind::InvalidData)
+            .map_err(std::io::Error::from)?;
     }
     if length != 0 {
-        write_span(writer, palette, content_role, &chunk[..length])?;
+        write_span(writer, palette, content_role, chunk.split_at(length).0)?;
     }
     write_span(writer, palette, quote_role, b"\"")
 }
@@ -551,16 +600,21 @@ pub(crate) fn write_table_header_colored(
     write_span(output, palette, ColorRole::Array, b"[")?;
     let mut digits = [0_u8; 20];
     let mut remaining = count;
-    let mut start = digits.len();
-    loop {
-        start -= 1;
-        digits[start] = b'0' + u8::try_from(remaining % 10).expect("decimal digit fits u8");
+    let mut used = 0;
+    for (width, digit) in (1..).zip(digits.iter_mut().rev()) {
+        *digit = b'0' | u8::try_from(remaining % 10).map_err(std::io::Error::other)?;
+        used = width;
         remaining /= 10;
         if remaining == 0 {
             break;
         }
     }
-    write_span(output, palette, ColorRole::Number, &digits[start..])?;
+    write_span(
+        output,
+        palette,
+        ColorRole::Number,
+        digits.split_at(digits.len().abs_diff(used)).1,
+    )?;
     if keyed {
         output.write_all(b":")?;
     }
@@ -689,6 +743,10 @@ fn safe_string(value: &str, delimiter: Delimiter, context: ScalarContext) -> boo
         == 0
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Every cursor increment follows a matched byte in this numeric token."
+)]
 fn looks_like_number(value: &str) -> bool {
     let bytes = value.as_bytes();
     let mut index = usize::from(
@@ -813,6 +871,10 @@ mod tests {
 
     use super::{Delimiter, WriterConfig, encode, write_value_colored};
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "The test scanner advances across known SGR pairs or single bytes in an allocated fixture."
+    )]
     fn strip_sgr(bytes: &[u8]) -> Vec<u8> {
         let mut output = Vec::with_capacity(bytes.len());
         let mut index = 0;

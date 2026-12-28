@@ -194,7 +194,7 @@ pub(super) fn stream_event(value: &Value) -> Result<(Vec<PathComponent>, Option<
             "stream event must contain a path and optional value".to_owned(),
         ));
     }
-    let path = jq_path(&parts[0])?;
+    let path = jq_path(parts.first().ok_or_else(|| invalid("missing event path"))?)?;
     Ok((path, parts.get(1).cloned()))
 }
 
@@ -273,14 +273,26 @@ fn tostream_at(
             for (index, child) in values.iter().enumerate() {
                 let mut child_path = path.clone();
                 child_path.push(PathComponent::Index(index));
-                tostream_at(child, child_path, index + 1 == values.len(), limit, output)?;
+                tostream_at(
+                    child,
+                    child_path,
+                    super::following_index(index) == values.len(),
+                    limit,
+                    output,
+                )?;
             }
         }
         Value::Object(values) if !values.is_empty() => {
             for (index, (key, child)) in values.iter().enumerate() {
                 let mut child_path = path.clone();
                 child_path.push(PathComponent::Key(Arc::clone(key)));
-                tostream_at(child, child_path, index + 1 == values.len(), limit, output)?;
+                tostream_at(
+                    child,
+                    child_path,
+                    super::following_index(index) == values.len(),
+                    limit,
+                    output,
+                )?;
             }
         }
         _ => output.push(Value::array(vec![

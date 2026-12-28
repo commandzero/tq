@@ -549,7 +549,7 @@ where
 
 #[cfg(unix)]
 fn is_child_reaped_error(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(Errno::ECHILD as i32)
+    error.raw_os_error() == Some(nix::libc::ECHILD)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -862,7 +862,7 @@ fn read_all<R: CaptureReader>(reader: &mut R, stop_capture: &AtomicBool) -> io::
         if read == 0 {
             return Ok(bytes);
         }
-        bytes.extend_from_slice(&buffer[..read]);
+        bytes.extend_from_slice(buffer.split_at(read).0);
     }
 }
 
@@ -1017,24 +1017,25 @@ fn read_limited<R: CaptureReader>(
         let read_len = remaining
             .min(READ_CHUNK)
             .saturating_add(usize::from(remaining < READ_CHUNK));
-        let read = reader.read_with_stop(&mut buffer[..read_len], stop_capture)?;
+        let read = reader.read_with_stop(buffer.split_at_mut(read_len).0, stop_capture)?;
         if read == 0 {
             return Ok(BoundedRead { bytes, limit: None });
         }
         if read > remaining {
-            bytes.extend_from_slice(&buffer[..remaining]);
+            bytes.extend_from_slice(buffer.split_at(remaining).0);
             limit_reached.store(true, Ordering::Release);
             return Ok(BoundedRead {
                 bytes,
                 limit: Some(OutputLimit {
                     stream,
                     limit: output_limit,
-                    observed_bytes: output_limit
-                        .saturating_add(u64::try_from(read - remaining).unwrap_or(u64::MAX)),
+                    observed_bytes: output_limit.saturating_add(
+                        u64::try_from(read.abs_diff(remaining)).unwrap_or(u64::MAX),
+                    ),
                 }),
             });
         }
-        bytes.extend_from_slice(&buffer[..read]);
+        bytes.extend_from_slice(buffer.split_at(read).0);
     }
 }
 
@@ -1097,14 +1098,18 @@ fn write_all_until_stopped<W: Write + AsFd>(
             return Ok(());
         }
         let end = written.saturating_add(8192).min(bytes.len());
-        match writer.write(&bytes[written..end]) {
+        match writer.write(bytes.split_at(end).0.split_at(written).1) {
             Ok(0) => {
                 return Err(io::Error::new(
                     io::ErrorKind::WriteZero,
                     "stdin pipe closed",
                 ));
             }
-            Ok(count) => written += count,
+            Ok(count) => {
+                written = written
+                    .checked_add(count)
+                    .ok_or(io::ErrorKind::InvalidData)?;
+            }
             Err(error)
                 if matches!(
                     error.kind(),
@@ -1130,7 +1135,7 @@ fn poll_until_ready(
         let mut poll_fd = [PollFd::new(fd, events)];
         match poll(
             &mut poll_fd,
-            PollTimeout::try_from(CAPTURE_POLL_INTERVAL).expect("fixed capture poll interval fits"),
+            PollTimeout::try_from(CAPTURE_POLL_INTERVAL).map_err(io::Error::other)?,
         ) {
             Ok(0) | Err(Errno::EINTR) => {}
             Ok(_) => {
@@ -1278,7 +1283,9 @@ fn macos_cleanup_after_eperm(child: &mut std::process::Child, group: Pid) -> io:
     // Output-limit cleanup can race the child's transition to zombie. Wait a
     // short bounded interval for that observation; a still-live child keeps
     // the permission failure explicit instead of being treated as clean.
-    let deadline = Instant::now() + Duration::from_millis(50);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_millis(50))
+        .ok_or_else(|| io::Error::other("cleanup deadline overflow"))?;
     loop {
         if child_has_exited(child)? {
             return macos_ensure_group_empty(group);
@@ -1358,11 +1365,14 @@ fn read_retry(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
     }
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The cursor advances by at most three from a valid index in the allocated argument vector."
+)]
 fn redact(invocation: &Invocation) -> Vec<String> {
     let mut recorded = vec![invocation.executable.display().to_string()];
     let mut index = 0;
-    while index < invocation.args.len() {
-        let argument = &invocation.args[index];
+    while let Some(argument) = invocation.args.get(index) {
         recorded.push(argument.clone());
         if matches!(argument.as_str(), "--arg" | "--argjson" | "--argtoon") {
             if let Some(name) = invocation.args.get(index + 1) {
@@ -1425,6 +1435,7 @@ mod tests {
         drop(writer);
     }
 
+    #[cfg(test)]
     fn assert_child_was_reaped(child: &std::process::Child) {
         let pid = RustixPid::from_raw(
             i32::try_from(child.id()).expect("cleanup test child PID exceeds i32"),

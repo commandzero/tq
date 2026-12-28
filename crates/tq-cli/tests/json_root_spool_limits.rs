@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Automatic JSON root staging honors the disk-spool budget independently of memory.
 
 use std::{ffi::OsString, fmt::Write as _, fs, io::Cursor};
@@ -93,7 +95,7 @@ fn filesystem_denial_rejects_root_spills_but_preserves_memory_fit_input() {
 
     let denied = execute_with_filesystem(arguments, large.as_bytes(), false);
     assert_eq!(denied.status, Err(ExitStatus::Resource));
-    assert_eq!(denied.stdout, [] as [u8; 0]);
+    assert_eq!(denied.stdout, <[u8; 0]>::default());
 
     let memory_fit = execute_with_filesystem(arguments, many_items(1).as_bytes(), false);
     assert_eq!(memory_fit.status, Ok(ExitStatus::Success));
@@ -143,7 +145,7 @@ fn zero_disk_budget_rejects_a_forced_spill_without_publishing_the_root() {
     );
 
     assert_eq!(observation.status, Err(ExitStatus::Resource));
-    assert_eq!(observation.stdout, [] as [u8; 0]);
+    assert_eq!(observation.stdout, <[u8; 0]>::default());
 }
 
 #[test]

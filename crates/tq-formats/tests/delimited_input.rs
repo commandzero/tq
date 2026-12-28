@@ -64,7 +64,7 @@ fn delimited_input_preserves_header_order_scalar_types_and_quoted_newlines() {
                 panic!("row document")
             };
             assert_eq!(document.value.to_string(), expected);
-            assert_eq!(document.index, index as u64);
+            assert_eq!(document.index, u64::try_from(index).unwrap());
         }
         assert!(input.next_observation().unwrap().is_none());
     }
@@ -97,7 +97,7 @@ fn delimited_input_reports_physical_start_lines_for_multiline_rows_and_crlf() {
             else {
                 panic!("row document");
             };
-            assert_eq!(document.index, index as u64);
+            assert_eq!(document.index, u64::try_from(index).unwrap());
             assert_eq!(document.line_number, expected_line);
             assert_eq!(document.identity, identity);
         }

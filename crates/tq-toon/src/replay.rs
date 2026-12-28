@@ -178,7 +178,10 @@ impl<'a> Decoder<'a> {
             .bytes
             .get(self.position)
             .ok_or("truncated structural replay record")?;
-        self.position += 1;
+        self.position = self
+            .position
+            .checked_add(1)
+            .ok_or("structural replay position overflow")?;
         Ok(byte)
     }
 

@@ -18,7 +18,7 @@ fn assert_success(output: &std::process::Output) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
     assert_eq!(output.stdout, b"\"bar\"\n");
 }
 
@@ -141,5 +141,5 @@ fn windows_binary_mode_keeps_raw_output_lf_terminated() {
         .expect("run Windows binary output");
     assert!(output.status.success());
     assert_eq!(output.stdout, b"line\nnext\n");
-    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(output.stderr, <[u8; 0]>::default());
 }

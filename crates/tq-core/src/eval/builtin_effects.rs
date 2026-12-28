@@ -92,10 +92,10 @@ pub(super) fn debug_effect(value: &Value, output_limit: usize) -> Result<Vec<u8>
     const PREFIX: &str = "[\"DEBUG:\",";
     const SUFFIX: &str = "]\n";
     let overhead = PREFIX.len().saturating_add(SUFFIX.len());
-    if output_limit < overhead {
-        return Err(resource("output-bytes"));
-    }
-    let Value::String(encoded) = format::apply("@json", value, output_limit - overhead)? else {
+    let available = output_limit
+        .checked_sub(overhead)
+        .ok_or_else(|| resource("output-bytes"))?;
+    let Value::String(encoded) = format::apply("@json", value, available)? else {
         return Err(invalid("JSON debug encoding did not produce a string"));
     };
     let total = overhead.saturating_add(encoded.len());
@@ -140,6 +140,10 @@ pub(super) fn halt_status(value: &Value) -> Result<u8, VmError> {
         return Ok(u8::MAX);
     }
     let status = value.trunc() % 256.0;
+    #[allow(
+        clippy::as_conversions,
+        reason = "The nonnegative finite status was truncated and reduced modulo 256."
+    )]
     Ok(status as u8)
 }
 

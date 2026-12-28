@@ -265,7 +265,7 @@ impl TimingCalibration {
         write!(protocol.timing_method,
             "; observed known-duration control bound including spawn and sleep scheduling, not a universal accuracy guarantee; calibration SHA-256 {}",
             self.summary_sha256,
-        ).expect("write calibration reference");
+        ).map_err(|error| error.to_string())?;
         Ok(())
     }
 
@@ -351,7 +351,7 @@ fn worker_calibration_protocol(
     let evidence = protocol
         .isolation_evidence
         .as_mut()
-        .expect("launch-isolation evidence was checked above");
+        .ok_or("missing launch-isolation evidence")?;
     // This field is an output reference, not a digest of a JSON document that
     // contains itself. Resolve it from the retained summary bytes here.
     evidence.summary_sha256 = summary_sha256(bytes);
@@ -372,13 +372,7 @@ fn current_worker_identity() -> Result<WorkerIdentity, String> {
         worker_executable_path().map_err(|error| format!("locate worker executable: {error}"))?;
     let bytes = fs::read(&path)
         .map_err(|error| format!("read worker executable {}: {error}", path.display()))?;
-    let executable_sha256 =
-        Sha256::digest(bytes)
-            .iter()
-            .fold(String::with_capacity(64), |mut hex, byte| {
-                write!(hex, "{byte:02x}").expect("write worker digest");
-                hex
-            });
+    let executable_sha256 = tq_test_support::compatibility::encode_hex(&Sha256::digest(bytes));
     Ok(WorkerIdentity {
         executable_sha256,
         launch_protocol: WORKER_PROTOCOL.to_owned(),
@@ -398,12 +392,7 @@ fn worker_is_valid(worker: &WorkerIdentity, collector_source: &str) -> bool {
 }
 
 fn summary_sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut hex, byte| {
-            write!(hex, "{byte:02x}").expect("write digest to string");
-            hex
-        })
+    tq_test_support::compatibility::encode_hex(&Sha256::digest(bytes))
 }
 
 fn isolation_is_valid(isolation: &LaunchIsolationEvidence) -> bool {

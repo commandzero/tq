@@ -178,12 +178,24 @@ fn capability_matrix(
                 .into_iter()
                 .filter(|case| case.status == CaseStatus::Mvp)
             {
+                #[allow(
+                    clippy::indexing_slicing,
+                    reason = "report_by_id is built from the same set of catalog cases immediately before this loop."
+                )]
                 let report = report_by_id[case.id.as_str()];
+                #[allow(
+                    clippy::expect_used,
+                    reason = "Every runner case records a tq observation including skips and harness failures."
+                )]
                 let tq = report
                     .observations
                     .iter()
                     .find(|observation| observation.tool == ToolKind::Tq)
                     .expect("runner always records tq disposition");
+                #[allow(
+                    clippy::arithmetic_side_effects,
+                    reason = "Each case increments one counter at most once, bounded by the catalog length."
+                )]
                 match tq.state {
                     ObservationState::Executed => executed += 1,
                     ObservationState::Unavailable => unavailable += 1,
@@ -416,6 +428,10 @@ fn execute_with_resources(
         InvocationMode::Stdin => bytes,
         InvocationMode::NullInput => Vec::new(),
         InvocationMode::File => {
+            #[allow(
+                clippy::expect_used,
+                reason = "The file-mode setup creates and retains the shared input before constructing invocations."
+            )]
             let file = resources
                 .input_file
                 .as_ref()
@@ -819,12 +835,12 @@ fn rewrite_origin_fixture_args(
     let mut tail = std::path::PathBuf::new();
     for _ in origin
         .strip_prefix(common)
-        .expect("origin ancestor")
+        .map_err(io::Error::other)?
         .components()
     {
         tail.push("..");
     }
-    tail.push(fixture.strip_prefix(common).expect("fixture ancestor"));
+    tail.push(fixture.strip_prefix(common).map_err(io::Error::other)?);
     let tail = tail.to_str().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -835,6 +851,10 @@ fn rewrite_origin_fixture_args(
         .iter_mut()
         .filter(|argument| argument.as_str() == "$ORIGIN")
     {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "The path is a nonempty allocated str, shorter than usize::MAX."
+        )]
         argument.reserve(1 + tail.len());
         argument.push('/');
         argument.push_str(tail);
@@ -973,6 +993,10 @@ fn semantic_diffs(observations: &[ToolObservation], compare_stderr: bool) -> Vec
         .collect::<Vec<_>>();
     let mut diffs = Vec::new();
     for (index, left) in executed.iter().enumerate() {
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "index comes from enumerating this allocated observation vector."
+        )]
         for right in executed.iter().skip(index + 1) {
             if left.input_format != right.input_format && left.tool != right.tool {
                 continue;
@@ -1123,10 +1147,12 @@ fn output_mode_for_args(args: &[String], structured: bool) -> OutputMode {
             value if value.starts_with("--output-format=") => {
                 output = value.split_once('=').map(|(_, value)| value);
             }
-            value if value.starts_with("-o=") => output = Some(&value[3..]),
-            value if value.starts_with("-o") && value.len() > 2 => output = Some(&value[2..]),
+            value if value.starts_with("-o=") => output = value.strip_prefix("-o="),
+            value if value.starts_with("-o") && value.len() > 2 => {
+                output = value.strip_prefix("-o");
+            }
             value if value.starts_with('-') && !value.starts_with("--") => {
-                for short in value[1..].chars() {
+                for short in value.split_at(1).1.chars() {
                     match short {
                         'c' => compact = true,
                         'r' | 'j' => raw = true,
@@ -1173,7 +1199,8 @@ fn normalize_json_sequence(
                 .stdout
                 .iter()
                 .rposition(|byte| *byte == b'\n')
-                .map_or(&[][..], |index| &outcome.stdout[..=index])
+                .and_then(|index| outcome.stdout.get(..=index))
+                .unwrap_or_default()
         } else {
             outcome.stdout.as_slice()
         };
@@ -1303,6 +1330,10 @@ const fn format_name(format: FixtureFormat) -> &'static str {
     }
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Coverage counts iterate allocated cases and their fixed set of tool observations."
+)]
 fn coverage(reports: &[CaseReport]) -> BTreeMap<String, CoverageCount> {
     let mut coverage = BTreeMap::<String, CoverageCount>::new();
     for case in reports {
@@ -2178,7 +2209,7 @@ mod tests {
     #[test]
     fn json_sequence_normalization_accepts_empty_and_multiple_records() {
         let empty = normalize_json_sequence(&outcome(b"")).expect("empty sequence");
-        assert_eq!(empty.results, [] as [serde_json::Value; 0]);
+        assert_eq!(empty.results, <[serde_json::Value; 0]>::default());
 
         let multiple = normalize_json_sequence(&outcome(b"\x1e1\n\x1e{\"ok\":true}\n"))
             .expect("multiple JSON Text Sequence records");

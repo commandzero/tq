@@ -307,20 +307,33 @@ pub(super) fn evaluate(
         "setpath" => {
             let path = bounded_setpath_path(
                 input,
-                arguments.first().expect("setpath arity checked"),
+                arguments
+                    .first()
+                    .ok_or_else(|| super::invalid("missing setpath path"))?,
                 limits,
                 charge,
             )?;
             super::path::replace_or_create_bounded(
                 input,
                 &path,
-                arguments[1].clone(),
+                arguments
+                    .get(1)
+                    .ok_or_else(|| super::invalid("missing setpath value"))?
+                    .clone(),
                 limits,
                 charge,
             )
             .map(Some)
         }
-        "delpaths" => bounded_delpaths(input, &arguments[0], limits, charge).map(Some),
+        "delpaths" => bounded_delpaths(
+            input,
+            arguments
+                .first()
+                .ok_or_else(|| super::invalid("missing delpaths paths"))?,
+            limits,
+            charge,
+        )
+        .map(Some),
         "transpose" => transpose_value(input, limits, charge).map(Some),
         "bsearch" => unary_argument(name, arguments, |needle| {
             bsearch_value(input, needle, limits, charge)
@@ -657,6 +670,7 @@ fn validate_missing_component(value: &Value) -> Result<(), VmError> {
 }
 
 #[allow(
+    clippy::as_conversions,
     clippy::cast_precision_loss,
     reason = "the finite integer range check intentionally compares against jq's f64 number"
 )]
@@ -800,7 +814,11 @@ pub(super) fn bsearch_value(
     let mut found = None;
     while low < high {
         charge()?;
-        let middle = low + (high - low) / 2;
+        let middle = low.midpoint(high);
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "low <= middle < high <= values.len() in each nonempty search interval."
+        )]
         match jq_compare(&values[middle], needle) {
             Ordering::Less => low = middle.saturating_add(1),
             Ordering::Greater => high = middle,
@@ -857,6 +875,10 @@ pub(super) fn bounded_keys(
                 output.push(Value::String(Arc::clone(key)));
             }
         }
+        #[allow(
+            clippy::unreachable,
+            reason = "The input kind was checked before this immutable match."
+        )]
         _ => unreachable!("input kind checked above"),
     }
     if sorted {
@@ -899,6 +921,10 @@ pub(super) fn bounded_to_entries(
                 entries.push(Value::object(entry));
             }
         }
+        #[allow(
+            clippy::unreachable,
+            reason = "The input kind was checked before this immutable match."
+        )]
         _ => unreachable!("input kind checked above"),
     }
     Ok(Value::array(entries))
@@ -920,7 +946,7 @@ pub(super) fn bounded_explode(
         .map_err(|_| resource("output-bytes"))?;
     for character in input.chars() {
         charge()?;
-        output.push(number_usize(character as usize));
+        output.push(number_usize(crate::operand_index(u32::from(character))));
     }
     Ok(Value::array(output))
 }
@@ -1253,12 +1279,11 @@ pub(super) fn bounded_flatten(
     });
     let mut output = Vec::new();
     while let Some(frame) = frames.last_mut() {
-        if frame.index == frame.values.len() {
+        let Some(value) = frame.values.get(frame.index).cloned() else {
             frames.pop();
             continue;
-        }
-        let value = frame.values[frame.index].clone();
-        frame.index += 1;
+        };
+        frame.index = super::following_index(frame.index);
         let frame_depth = frame.depth;
         charge()?;
         if let Value::Array(values) = &value
@@ -1268,6 +1293,10 @@ pub(super) fn bounded_flatten(
                 return Err(resource("value-stack"));
             }
             frames.try_reserve(1).map_err(|_| resource("value-stack"))?;
+            #[allow(
+                clippy::arithmetic_side_effects,
+                reason = "Negative depths were rejected and this descent excludes zero."
+            )]
             frames.push(FlattenFrame {
                 values: Arc::clone(values),
                 index: 0,

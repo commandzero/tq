@@ -290,7 +290,7 @@ fn hash_file(path: &Path) -> Result<String, io::Error> {
         if read == 0 {
             break;
         }
-        hasher.update(&buffer[..read]);
+        hasher.update(buffer.split_at(read).0);
     }
     Ok(encode_hex(&hasher.finalize()))
 }

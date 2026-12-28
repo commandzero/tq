@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Archive integrity and extraction contract tests.
 
 use std::{

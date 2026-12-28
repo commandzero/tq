@@ -8,7 +8,7 @@ use super::structured_paths::{
     bind_pattern, getpath, initialize_pattern_variables, is_pattern_mismatch, path_value,
 };
 use super::value_ops::{slice_bounds, type_error};
-use super::{UserFrames, invalid, raised, resource, runtime};
+use super::{UserFrames, child_depth, invalid, raised, resource, runtime};
 use crate::ast::ParameterKind;
 use crate::bytecode::{BindingPatternOperand, Operation};
 use crate::{Bytecode, Path, PathComponent, Value, VmError, VmLimits, VmObservations};
@@ -154,7 +154,7 @@ fn path_bind_candidate(bytecode: &Bytecode, node: u32) -> bool {
         if !active.insert(node) {
             return false;
         }
-        let result = match bytecode.instructions().get(node as usize) {
+        let result = match bytecode.instructions().get(crate::operand_index(node)) {
             Some(instruction) => match &instruction.operation {
                 Operation::Identity
                 | Operation::RecursiveDescent
@@ -190,7 +190,7 @@ fn path_bind_candidate(bytecode: &Bytecode, node: u32) -> bool {
                 }
                 Operation::UserCall { symbol, .. } => bytecode
                     .functions()
-                    .get(*symbol as usize)
+                    .get(crate::operand_index(*symbol))
                     .is_some_and(|function| visit(bytecode, function.body, memo, active)),
                 Operation::Call { name, .. } => bytecode
                     .string(*name)
@@ -214,7 +214,7 @@ pub(super) fn path_candidate_with_aliases(
 ) -> bool {
     match bytecode
         .instructions()
-        .get(node as usize)
+        .get(crate::operand_index(node))
         .map(|instruction| &instruction.operation)
     {
         Some(Operation::Variable(index)) => bytecode
@@ -259,7 +259,7 @@ pub(super) fn schedule_path_eval(
     pending: &mut Vec<GeneratorTask>,
     next_boundary: &mut u64,
 ) -> Option<Result<Value, VmError>> {
-    let operation = match bytecode.instructions().get(work.node as usize) {
+    let operation = match bytecode.instructions().get(crate::operand_index(work.node)) {
         Some(instruction) => instruction.operation.clone(),
         None => return Some(Err(invalid("path instruction missing"))),
     };
@@ -526,7 +526,7 @@ pub(super) fn schedule_path_eval(
                 .iter()
                 .rev()
                 .find(|frame| frame.symbol == function)
-                .and_then(|frame| frame.filters.get(parameter as usize))
+                .and_then(|frame| frame.filters.get(crate::operand_index(parameter)))
                 .and_then(Clone::clone);
             let Some(argument) = argument else {
                 return Some(Err(invalid(
@@ -652,7 +652,7 @@ pub(super) fn schedule_path_eval(
             None
         }
         Operation::UserCall { symbol, arguments } => {
-            let Some(function) = bytecode.functions().get(symbol as usize) else {
+            let Some(function) = bytecode.functions().get(crate::operand_index(symbol)) else {
                 return Some(Err(invalid("user function missing after validation")));
             };
             if arguments.len() != function.parameters.len() {
@@ -675,8 +675,11 @@ pub(super) fn schedule_path_eval(
                 .position(|parameter| parameter.kind == ParameterKind::Value)
             {
                 let arguments: Arc<[u32]> = Arc::from(arguments);
+                let Some(&argument_node) = arguments.get(next) else {
+                    return Some(Err(invalid("missing path argument")));
+                };
                 let from_path =
-                    path_candidate_with_aliases(bytecode, arguments[next], &work.continuations);
+                    path_candidate_with_aliases(bytecode, argument_node, &work.continuations);
                 let mut continuations = work.continuations;
                 continuations.push(GeneratorContinuation::PathUserArgument {
                     symbol,
@@ -693,7 +696,7 @@ pub(super) fn schedule_path_eval(
                 });
                 if from_path {
                     pending.push(GeneratorTask::PathEval(PathWork {
-                        node: arguments[next],
+                        node: argument_node,
                         input: work.input,
                         origin: work.origin.clone(),
                         prefix: work.prefix,
@@ -703,7 +706,7 @@ pub(super) fn schedule_path_eval(
                     }));
                 } else {
                     pending.push(GeneratorTask::Eval(GeneratorWork {
-                        node: arguments[next],
+                        node: argument_node,
                         input: work.input,
                         origin: work.origin.clone(),
                         environment: work.environment,
@@ -890,8 +893,9 @@ pub(super) fn schedule_bind_alternative(
             if observations.steps >= limits.steps {
                 return Err(resource("vm-steps"));
             }
-            observations.steps += 1;
-            observations.call_stack_high_water = observations.call_stack_high_water.max(depth + 1);
+            observations.record_step();
+            observations.call_stack_high_water =
+                observations.call_stack_high_water.max(child_depth(depth));
             Ok(())
         };
         match bind_pattern(
